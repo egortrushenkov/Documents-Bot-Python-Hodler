@@ -511,6 +511,30 @@ func (s *Store) DealsInProgress(ctx context.Context, limit int) ([]*Deal, error)
 	return s.queryDeals(ctx, "WHERE d.status='active' AND COALESCE(d.act_at,'')='' ORDER BY d.id DESC LIMIT ?", limit)
 }
 
+// ─── Общая нумерация заявок ───────────────────────────────────────────────────
+
+// LastNumberedDeal — сделка с последним (самым большим) номером, или nil.
+func (s *Store) LastNumberedDeal(ctx context.Context) (*Deal, error) {
+	ds, err := s.queryDeals(ctx, `WHERE CAST(d.deal_number AS INTEGER) =
+		(SELECT last_number FROM act_counter WHERE id=1) ORDER BY d.id DESC LIMIT 1`)
+	if err != nil || len(ds) == 0 {
+		return nil, err
+	}
+	return ds[0], nil
+}
+
+// DealsByNumber — активные сделки с таким номером заявки.
+func (s *Store) DealsByNumber(ctx context.Context, number string) ([]*Deal, error) {
+	return s.queryDeals(ctx, "WHERE TRIM(d.deal_number)=? AND d.status='active' ORDER BY d.id", strings.TrimSpace(number))
+}
+
+// SetNextNumber — с какого номера продолжать нумерацию (можно и уменьшить).
+func (s *Store) SetNextNumber(ctx context.Context, next int64) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO act_counter (id, last_number) VALUES (1, ?)
+		ON CONFLICT(id) DO UPDATE SET last_number=excluded.last_number`, next-1)
+	return err
+}
+
 // PurgeTreasury удаляет начальный остаток и все ручные операции
 // (выводы, пополнения, выплаты и ручные начисления рефералам).
 func (s *Store) PurgeTreasury(ctx context.Context) (int64, error) {

@@ -250,6 +250,9 @@ func (a *App) saveDealEdit(c *Ctx) {
 		c.fail(err)
 		return
 	}
+	if n, ok := parseDealNumber(nd.DealNumber); ok { // номер сменили на больший — нумерация продолжится с него
+		_ = a.st.RecordNumberUsed(c, old.CompanyID.Int64, "act", n)
+	}
 	c.Answer("💾 Сохранено", false)
 	c.s.Clear()
 	cur, _ := a.st.Deal(c, id)

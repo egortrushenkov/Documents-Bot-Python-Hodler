@@ -114,7 +114,9 @@ func (a *App) showSettings(c *Ctx, prefix string) {
 	}
 	banks, _ := a.st.BankAccounts(c, storage.OwnerOperator, 0)
 	wallets, _ := a.st.Wallets(c, storage.OwnerOperator, 0)
-	c.Reply(prefix+settingsText(s)+fmt.Sprintf("\n\n<i>Счетов: %d, кошельков: %d — в реквизитах выше основные (⭐). "+
+	next, _ := a.st.PeekNextNumber(c)
+	c.Reply(prefix+settingsText(s)+fmt.Sprintf("\n🔢 <b>Следующий номер заявки:</b> %d", next)+
+		fmt.Sprintf("\n\n<i>Счетов: %d, кошельков: %d — в реквизитах выше основные (⭐). "+
 		"Управление — кнопками «🏦 Наши счета» и «₿ Наши кошельки».</i>", len(banks), len(wallets)), settingsKB())
 }
 

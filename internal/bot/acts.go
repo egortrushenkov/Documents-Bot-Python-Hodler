@@ -138,6 +138,7 @@ func (a *App) actCallback(c *Ctx, head, rest string) {
 		a.stepCompany(c, rest)
 
 	case head == "skip" && rest == "deal_number" && st == stActDealNumber:
+		a.warnDuplicateNumber(c)
 		a.askDealDate(c)
 	case head == "skip" && rest == "deal_date" && st == stActDealDate:
 		a.askVAType(c)
@@ -329,6 +330,7 @@ func (a *App) actMessage(c *Ctx, text string) {
 	switch c.s.State {
 	case stActDealNumber:
 		d.Fields["deal_number"] = text
+		a.warnDuplicateNumber(c)
 		a.askDealDate(c)
 	case stActDealDate:
 		if !validDate(text) {
@@ -449,27 +451,15 @@ func (a *App) stepCompany(c *Ctx, idStr string) {
 	d.Fields["client_wallet"] = client.Wallet
 	d.Fields["operator_wallet"] = op["wallet"]
 
-	// Нумерация: у каждого клиента своя (акты и счета отдельно).
-	// Если истории по клиенту ещё нет — предлагаем общий счётчик.
-	kind := "act"
-	if d.Get("act_type") == "invoice" {
-		kind = "invoice"
-	}
-	next, ok, err := a.st.PeekCompanyNumber(c, id, kind)
+	// Нумерация общая для всех клиентов: следующий после самого большого номера.
+	next, err := a.st.PeekNextNumber(c)
 	if err != nil {
 		c.fail(err)
 		return
 	}
-	var hint string
-	if ok {
-		hint = fmt.Sprintf("Следующий номер для этого клиента: <b>%d</b>", next)
-	} else {
-		if next, err = a.st.PeekNextNumber(c); err != nil {
-			c.fail(err)
-			return
-		}
-		hint = fmt.Sprintf("По этому клиенту истории ещё нет — предлагаю общий номер: <b>%d</b>\n"+
-			"<i>Введите правильный номер один раз, дальше бот запомнит нумерацию клиента.</i>", next)
+	hint := fmt.Sprintf("Следующий номер: <b>%d</b>", next)
+	if last, _ := a.st.LastNumberedDeal(c); last != nil {
+		hint += fmt.Sprintf(" <i>(последняя — №%s, %s)</i>", escape(last.DealNumber), escape(profitShort(last.ClientName)))
 	}
 	d.Fields["deal_number"] = strconv.FormatInt(next, 10)
 	c.s.State = stActDealNumber

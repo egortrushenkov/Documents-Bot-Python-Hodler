@@ -323,7 +323,8 @@ var settingsFields = [][2]string{
 }
 
 func settingsKB() *models.InlineKeyboardMarkup {
-	rows := []kbRow{row(btn("🏦 Наши счета", "acc:list:op"), btn("₿ Наши кошельки", "wal:list:op"))}
+	rows := []kbRow{row(btn("🏦 Наши счета", "acc:list:op"), btn("₿ Наши кошельки", "wal:list:op")),
+		row(btn("🔢 Нумерация заявок", "num:menu"))}
 	for _, f := range settingsFields {
 		rows = append(rows, row(btn("✏️ "+f[1], "setting:"+f[0])))
 	}

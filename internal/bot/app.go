@@ -442,6 +442,8 @@ func (a *App) onMessage(c *Ctx) {
 		a.varsLabelInput(c, text)
 	case strings.HasPrefix(state, "bb:"):
 		a.buybackMessage(c, text)
+	case state == stNumNext:
+		a.numberingMessage(c, text)
 	case strings.HasPrefix(state, "sup:"):
 		a.suppliersMessage(c, text)
 	case strings.HasPrefix(state, "deal:"):
@@ -506,6 +508,8 @@ func (a *App) onCallback(c *Ctx) {
 		a.stageCallback(c, rest)
 	case "sup":
 		a.suppliersCallback(c, rest)
+	case "num":
+		a.numberingCallback(c, rest)
 	case "notify":
 		a.notifyCallback(c, rest)
 	case "dealx":

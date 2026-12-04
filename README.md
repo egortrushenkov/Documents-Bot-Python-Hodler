@@ -504,6 +504,11 @@ hodler-bot import-buybacks import_data/buybacks_november_2026.csv
 hodler-bot import-hashes import_data/hashes_november_2026.csv --dry-run
 hodler-bot import-hashes import_data/hashes_november_2026.csv
 
+# исторические сделки (до запуска бота): Дата;Клиент;ИНН;USDT;RUB;Курс;Хэш
+# создаются завершёнными; клиент находится по названию или заводится
+hodler-bot import-deals import_data/deals_early_november_2026.csv --dry-run
+hodler-bot import-deals import_data/deals_early_november_2026.csv
+
 # отчёт ФН за месяц из командной строки (с -pdf — ещё и PDF)
 hodler-bot report-fn 2026-11 -pdf
 

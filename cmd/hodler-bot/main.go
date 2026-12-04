@@ -98,6 +98,8 @@ func run() error {
 		return runPurge(ctx, cfg, st, os.Args[2:])
 	case "import-buybacks":
 		return runImportBuybacks(ctx, cfg, st, os.Args[2:])
+	case "import-deals":
+		return runImportDeals(ctx, cfg, st, os.Args[2:])
 	case "import-hashes":
 		return runImportHashes(ctx, cfg, st, os.Args[2:])
 	case "report-fn":
@@ -108,7 +110,7 @@ func run() error {
 		return runCloseDeals(ctx, cfg, st, os.Args[2:])
 	case "", "run":
 	default:
-		return fmt.Errorf("неизвестная команда %q (run | migrate [-status] | backup <файл> | export | import | purge-deals | import-buybacks | import-hashes | report-fn | rates-fetch)", cmd)
+		return fmt.Errorf("неизвестная команда %q (run | migrate [-status] | backup <файл> | export | import | purge-deals | import-buybacks | import-deals | import-hashes | report-fn | rates-fetch)", cmd)
 	}
 
 	if cfg.BotToken == "" {
@@ -488,4 +490,32 @@ func monthSuffix(month string) string {
 		return ""
 	}
 	return " за " + month
+}
+
+// ─── Импорт исторических сделок ──────────────────────────────────────────────
+
+// runImportDeals — заводит исторические сделки продажи (сделанные до запуска бота)
+// из CSV: Дата;Клиент;ИНН;USDT;RUB;Курс;Хэш;Заметка. Сделки создаются завершёнными.
+func runImportDeals(ctx context.Context, cfg *config.Config, st *storage.Store, args []string) error {
+	fs := flag.NewFlagSet("import-deals", flag.ExitOnError)
+	dry := fs.Bool("dry-run", false, "только показать, что будет добавлено")
+	_ = fs.Parse(args)
+	if fs.Arg(0) == "" {
+		return fmt.Errorf("укажите CSV: hodler-bot import-deals сделки.csv")
+	}
+	if _, err := st.Migrate(ctx, cfg.BackupBeforeMigrate); err != nil {
+		return err
+	}
+	res, err := importer.ImportDeals(ctx, st, fs.Arg(0), *dry)
+	if err != nil {
+		return err
+	}
+	if *dry {
+		fmt.Printf("DRY-RUN: будет добавлено сделок — %d, уже есть — %d (новых клиентов: %d)\n",
+			res.Added, res.Skipped, res.CompaniesCreated)
+	} else {
+		fmt.Printf("Добавлено сделок — %d, уже было — %d (новых клиентов: %d)\n",
+			res.Added, res.Skipped, res.CompaniesCreated)
+	}
+	return nil
 }

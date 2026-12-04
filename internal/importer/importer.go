@@ -114,6 +114,128 @@ func ImportBuybacks(ctx context.Context, st *storage.Store, path string, dry, fo
 	return res, nil
 }
 
+// ResultDeals — итоги импорта сделок.
+type ResultDeals struct {
+	Added, Skipped, CompaniesCreated int
+}
+
+// ImportDeals — заводит исторические сделки продажи (до запуска бота) из CSV:
+// Дата;Клиент;ИНН;USDT;RUB;Курс;Хэш;Заметка
+// Сделки создаются завершёнными (оплата, USDT, акт = дата сделки), клиент
+// находится по названию без учёта кавычек/регистра или создаётся.
+// Дубли (дата + клиент + сумма) пропускаются.
+func ImportDeals(ctx context.Context, st *storage.Store, path string, dry bool) (ResultDeals, error) {
+	var res ResultDeals
+	rows, err := readCSV(path)
+	if err != nil {
+		return res, err
+	}
+	companies, err := st.Companies(ctx)
+	if err != nil {
+		return res, err
+	}
+	findCompany := func(name string) *storage.Company {
+		for _, c := range companies {
+			if normName(c.FullName) == normName(name) || normName(c.ShortName) == normName(name) {
+				return c
+			}
+		}
+		return nil
+	}
+	// существующие сделки по месяцам
+	existing := map[string][]*storage.Deal{}
+	loadMonth := func(month string) ([]*storage.Deal, error) {
+		if list, ok := existing[month]; ok {
+			return list, nil
+		}
+		list, err := st.DealsForMonth(ctx, month)
+		if err != nil {
+			return nil, err
+		}
+		existing[month] = list
+		return list, nil
+	}
+	settings, _ := st.Settings(ctx)
+	for _, rec := range rows {
+		if len(rec) < 6 {
+			continue
+		}
+		iso, ru := normDate(rec[0])
+		if iso == "" {
+			continue
+		}
+		clientName := strings.TrimSpace(rec[1])
+		inn := strings.TrimSpace(rec[2])
+		usdt := util.ToFloat(rec[3])
+		rub := util.ToFloat(rec[4])
+		rate := strings.TrimSpace(rec[5])
+		hash := ""
+		if len(rec) > 6 {
+			hash = strings.TrimSpace(rec[6])
+		}
+		if clientName == "" || usdt <= 0 || rub <= 0 {
+			continue
+		}
+		list, err := loadMonth(iso[:7])
+		if err != nil {
+			return res, err
+		}
+		dup := false
+		for _, d := range list {
+			if d.DealDateISO == iso && normName(d.ClientName) == normName(clientName) &&
+				sameAmount(d.FiatAmount, rub) {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			res.Skipped++
+			continue
+		}
+		if !dry {
+			company := findCompany(clientName)
+			var companyID sql.NullInt64
+			fullName, clientINN := clientName, inn
+			if company != nil {
+				companyID = sql.NullInt64{Int64: company.ID, Valid: true}
+				fullName, clientINN = company.FullName, company.INN
+			} else {
+				id, err := st.AddCompany(ctx, map[string]string{
+					"full_name": clientName, "short_name": clientName,
+					"inn": inn, "resident": "Резидент",
+				})
+				if err != nil {
+					return res, err
+				}
+				companyID = sql.NullInt64{Int64: id, Valid: true}
+				res.CompaniesCreated++
+				companies, _ = st.Companies(ctx)
+			}
+			txs := "[]"
+			if hash != "" {
+				txs = fmt.Sprintf(`[{"va_amount":%q,"tx_hash":%q}]`, util.Num(usdt), hash)
+			}
+			d := &storage.Deal{
+				ActType: "sell", DealNumber: "",
+				DealDate: ru, DealDateISO: iso, ExecutionDate: ru,
+				CompanyID: companyID, ClientName: fullName, ClientINN: clientINN,
+				ClientResident: "Резидент", VAType: "USDT", Network: "TRC-20",
+				VAAmount: usdt, FiatAmount: rub, FiatCurrency: "RUB",
+				ExchangeRate: rate, OperatorWallet: settings["wallet"],
+				Transactions: txs, Status: "active", Version: 1, CreatedBy: "import",
+				PaidAt: iso, PaidAmount: rub, PaidNote: "историческая сделка (до бота)",
+				USDTAt: iso, ActAt: iso, TaxPercent: 5, FeePercent: 0.05,
+			}
+			if _, err := st.AddDeal(ctx, d); err != nil {
+				return res, err
+			}
+			existing[iso[:7]] = append(existing[iso[:7]], d)
+		}
+		res.Added++
+	}
+	return res, nil
+}
+
 // ResultHashes — итоги импорта хэшей.
 type ResultHashes struct {
 	Deals, Buybacks, NotFound, Closed int

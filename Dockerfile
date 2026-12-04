@@ -31,6 +31,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY --from=build /out/hodler-bot /usr/local/bin/hodler-bot
 COPY templates ./templates
+COPY import_data ./import_data
 RUN mkdir -p data/output
 
 CMD ["hodler-bot"]

@@ -23,11 +23,33 @@ type ResultBuybacks struct {
 // ImportBuybacks — заводит откупки из CSV:
 // Дата;Поставщик;ИНН;USDT;RUB;Курс;Хэш;Заметка.
 // Поставщики создаются в справочнике (с ИНН); дубли (дата+поставщик+сумма) пропускаются.
-func ImportBuybacks(ctx context.Context, st *storage.Store, path string, dry bool) (ResultBuybacks, error) {
+// Если за месяц в базе уже есть откупки, импорт не выполняется без force —
+// защита от дублей, когда откупки уже заведены в боте.
+func ImportBuybacks(ctx context.Context, st *storage.Store, path string, dry, force bool) (ResultBuybacks, error) {
 	var res ResultBuybacks
 	rows, err := readCSV(path)
 	if err != nil {
 		return res, err
+	}
+	// какие месяцы есть в CSV и сколько откупок уже есть в базе
+	months := map[string]bool{}
+	for _, rec := range rows {
+		if len(rec) < 6 {
+			continue
+		}
+		if iso, _ := normDate(rec[0]); len(iso) >= 7 {
+			months[iso[:7]] = true
+		}
+	}
+	for m := range months {
+		existing, err := st.BuybacksForReportMonth(ctx, m)
+		if err != nil {
+			return res, err
+		}
+		if len(existing) > 0 && !force {
+			return res, fmt.Errorf("за %s в базе уже %d откупок — похоже, они уже заведены в боте; "+
+				"импорт остановлен, чтобы не задвоить. Если нужно добавить ещё — повторите с -force", m, len(existing))
+		}
 	}
 	for i, rec := range rows {
 		if len(rec) < 6 {
@@ -92,8 +114,10 @@ type ResultHashes struct {
 // ImportHashes — массово проставляет хэши:
 // сначала в сделки (по номеру+дате, затем по клиенту+сумме),
 // затем в откупки (дата+поставщик+сумма).
+// closeDeals — совпавшие сделки закрыть: проставить недостающие этапы
+// (оплата получена, USDT отправлен, акт) датой сделки.
 // CSV: Дата;Тип;Контрагент;Заявка;USDT;RUB;Курс;Хэш (TxID);Источник хэша
-func ImportHashes(ctx context.Context, st *storage.Store, path string, dry bool) (ResultHashes, error) {
+func ImportHashes(ctx context.Context, st *storage.Store, path string, dry, closeDeals bool) (ResultHashes, error) {
 	var res ResultHashes
 	rows, err := readCSV(path)
 	if err != nil {
@@ -128,7 +152,7 @@ func ImportHashes(ctx context.Context, st *storage.Store, path string, dry bool)
 						if err := st.SetDealFirstTxHash(ctx, d.ID, hash); err != nil {
 							return res, err
 						}
-						closed, err := closeIfAwaitingAct(ctx, st, d)
+						closed, err := closeDealStages(ctx, st, d, closeDeals)
 						if err != nil {
 							return res, err
 						}
@@ -149,7 +173,7 @@ func ImportHashes(ctx context.Context, st *storage.Store, path string, dry bool)
 						if err := st.SetDealFirstTxHash(ctx, d.ID, hash); err != nil {
 							return res, err
 						}
-						closed, err := closeIfAwaitingAct(ctx, st, d)
+						closed, err := closeDealStages(ctx, st, d, closeDeals)
 						if err != nil {
 							return res, err
 						}
@@ -161,6 +185,32 @@ func ImportHashes(ctx context.Context, st *storage.Store, path string, dry bool)
 					matched = true
 					break
 				}
+			}
+		}
+		if !matched {
+			// запасной вариант: на эту дату ровно одна сделка с такой суммой
+			var cands []*storage.Deal
+			for _, d := range monthDeals[month] {
+				if d.DealDateISO == iso && sameAmount(d.FiatAmount, rub) && rub != 0 {
+					cands = append(cands, d)
+				}
+			}
+			if len(cands) == 1 {
+				d := cands[0]
+				if !dry {
+					if err := st.SetDealFirstTxHash(ctx, d.ID, hash); err != nil {
+						return res, err
+					}
+					closed, err := closeDealStages(ctx, st, d, closeDeals)
+					if err != nil {
+						return res, err
+					}
+					if closed {
+						res.Closed++
+					}
+				}
+				res.Deals++
+				matched = true
 			}
 		}
 		if !matched {
@@ -198,6 +248,38 @@ func closeIfAwaitingAct(ctx context.Context, st *storage.Store, d *storage.Deal)
 		return false, err
 	}
 	return true, nil
+}
+
+// closeDealStages — проставляет недостающие этапы сделки: оплата получена,
+// USDT отправлен, акт — датой сделки. Существующие значения и файлы не трогает.
+// full=false — только закрыть «ждёт акта» (когда оплата и USDT уже отмечены).
+func closeDealStages(ctx context.Context, st *storage.Store, d *storage.Deal, full bool) (bool, error) {
+	if !full {
+		return closeIfAwaitingAct(ctx, st, d)
+	}
+	if d.DealDateISO == "" {
+		return false, nil
+	}
+	changed := false
+	if d.PaidAt == "" {
+		if err := st.SetDealPaid(ctx, d.ID, d.DealDateISO, d.FiatAmount, "по журналу сделок"); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+	if d.USDTAt == "" {
+		if err := st.SetDealUSDT(ctx, d.ID, d.DealDateISO, ""); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+	if d.ActAt == "" {
+		if err := st.SetDealActDate(ctx, d.ID, d.DealDateISO); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+	return changed, nil
 }
 
 // CloseAwaitingAct — закрывает все сделки «ждёт акта» (оплата и USDT есть,

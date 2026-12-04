@@ -261,6 +261,7 @@ func runPurge(ctx context.Context, cfg *config.Config, st *storage.Store, args [
 func runImportBuybacks(ctx context.Context, cfg *config.Config, st *storage.Store, args []string) error {
 	fs := flag.NewFlagSet("import-buybacks", flag.ExitOnError)
 	dry := fs.Bool("dry-run", false, "только показать, что будет добавлено")
+	force := fs.Bool("force", false, "добавить, даже если за месяц уже есть откупки")
 	_ = fs.Parse(args)
 	if fs.Arg(0) == "" {
 		return fmt.Errorf("укажите CSV: hodler-bot import-buybacks откупки.csv")
@@ -268,7 +269,7 @@ func runImportBuybacks(ctx context.Context, cfg *config.Config, st *storage.Stor
 	if _, err := st.Migrate(ctx, cfg.BackupBeforeMigrate); err != nil {
 		return err
 	}
-	res, err := importer.ImportBuybacks(ctx, st, fs.Arg(0), *dry)
+	res, err := importer.ImportBuybacks(ctx, st, fs.Arg(0), *dry, *force)
 	if err != nil {
 		return err
 	}
@@ -288,6 +289,7 @@ func runImportBuybacks(ctx context.Context, cfg *config.Config, st *storage.Stor
 func runImportHashes(ctx context.Context, cfg *config.Config, st *storage.Store, args []string) error {
 	fs := flag.NewFlagSet("import-hashes", flag.ExitOnError)
 	dry := fs.Bool("dry-run", false, "только показать, что будет обновлено")
+	closeDeals := fs.Bool("close", true, "закрыть совпавшие сделки: оплата получена, USDT, акт")
 	_ = fs.Parse(args)
 	if fs.Arg(0) == "" {
 		return fmt.Errorf("укажите CSV: hodler-bot import-hashes хэши.csv")
@@ -295,7 +297,7 @@ func runImportHashes(ctx context.Context, cfg *config.Config, st *storage.Store,
 	if _, err := st.Migrate(ctx, cfg.BackupBeforeMigrate); err != nil {
 		return err
 	}
-	res, err := importer.ImportHashes(ctx, st, fs.Arg(0), *dry)
+	res, err := importer.ImportHashes(ctx, st, fs.Arg(0), *dry, *closeDeals)
 	if err != nil {
 		return err
 	}

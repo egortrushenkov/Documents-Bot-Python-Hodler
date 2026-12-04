@@ -398,6 +398,35 @@ func (s *Store) DealsClosedWithoutStages(ctx context.Context, month string) ([]*
 	return s.queryDeals(ctx, where+" ORDER BY d.deal_date_iso, d.id", args...)
 }
 
+// ReopenImportedStages — откат этапов, проставленных импортом журнала
+// (paid_note «по журналу сделок»): очищает оплату, USDT и акт.
+// Хэши транзакций остаются. month пустой — все месяцы.
+func (s *Store) ReopenImportedStages(ctx context.Context, month string) (int64, error) {
+	q := `UPDATE deals SET paid_at='', paid_amount=0, paid_note='', usdt_at='', act_at='', updated_at=?
+		WHERE status='active' AND paid_note='по журналу сделок'`
+	args := []any{nowStamp()}
+	if month != "" {
+		q += " AND substr(deal_date_iso,1,7)=?"
+		args = append(args, month)
+	}
+	res, err := s.db.ExecContext(ctx, q, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// DealsWithImportedStages — сделки с этапами, проставленными импортом.
+func (s *Store) DealsWithImportedStages(ctx context.Context, month string) ([]*Deal, error) {
+	where := "WHERE d.status='active' AND d.paid_note='по журналу сделок'"
+	args := []any{}
+	if month != "" {
+		where += " AND substr(d.deal_date_iso,1,7)=?"
+		args = append(args, month)
+	}
+	return s.queryDeals(ctx, where+" ORDER BY d.deal_date_iso, d.id", args...)
+}
+
 // SetDealFirstTxHash проставляет хэш первой транзакции сделки (массовое
 // заполнение из CSV). Пустой hash — очищает. Транзакции остаются в JSON.
 func (s *Store) SetDealFirstTxHash(ctx context.Context, id int64, hash string) error {

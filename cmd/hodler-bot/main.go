@@ -534,6 +534,7 @@ func runUncloseDeals(ctx context.Context, cfg *config.Config, st *storage.Store,
 	month := fs.String("month", "", "месяц YYYY-MM (пусто — все месяцы)")
 	dry := fs.Bool("dry-run", false, "только показать, что будет открыто")
 	yes := fs.Bool("yes", false, "подтвердить откат")
+	imported := fs.Bool("import", false, "откатить и этапы, проставленные импортом журнала (оплата/USDT/акт)")
 	_ = fs.Parse(args)
 	if *month != "" {
 		if _, err := time.Parse("2006-01", *month); err != nil {
@@ -543,20 +544,28 @@ func runUncloseDeals(ctx context.Context, cfg *config.Config, st *storage.Store,
 	if _, err := st.Migrate(ctx, cfg.BackupBeforeMigrate); err != nil {
 		return err
 	}
-	deals, err := st.DealsClosedWithoutStages(ctx, *month)
+	var deals []*storage.Deal
+	var err error
+	kinds := "закрытых без этапов оплаты/USDT"
+	if *imported {
+		deals, err = st.DealsWithImportedStages(ctx, *month)
+		kinds = "с этапами, проставленными импортом журнала"
+	} else {
+		deals, err = st.DealsClosedWithoutStages(ctx, *month)
+	}
 	if err != nil {
 		return err
 	}
 	if len(deals) == 0 {
-		fmt.Println("Сделок, закрытых без этапов оплаты/USDT, нет — откатывать нечего.")
+		fmt.Printf("Сделок %s нет — откатывать нечего.\n", kinds)
 		return nil
 	}
-	fmt.Printf("Сделок, закрытых без этапов оплаты/USDT: %d%s\n", len(deals), monthSuffix(*month))
+	fmt.Printf("Сделок %s: %d%s\n", kinds, len(deals), monthSuffix(*month))
 	for _, d := range deals {
 		fmt.Printf("  №%s · %s · %s · %s\n", d.DealNumber, d.DealDate, d.ClientName, util.RUAmount(d.FiatAmount)+" ₽")
 	}
 	if *dry {
-		fmt.Printf("DRY-RUN: акт будет снят у %d сделок (вернутся в «В работе»)\n", len(deals))
+		fmt.Printf("DRY-RUN: будет откачено %d сделок\n", len(deals))
 		return nil
 	}
 	if !*yes {
@@ -568,11 +577,16 @@ func runUncloseDeals(ctx context.Context, cfg *config.Config, st *storage.Store,
 		return fmt.Errorf("резервная копия: %w", err)
 	}
 	fmt.Println("Резервная копия:", backup)
-	n, err := st.ReopenDealsClosedWithoutStages(ctx, *month)
+	var n int64
+	if *imported {
+		n, err = st.ReopenImportedStages(ctx, *month)
+	} else {
+		n, err = st.ReopenDealsClosedWithoutStages(ctx, *month)
+	}
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Открыто заново сделок: %d. Они снова в «В работе» на своём этапе.\n", n)
+	fmt.Printf("Откачено сделок: %d. Они снова в «В работе» на своём этапе.\n", n)
 	return nil
 }
 

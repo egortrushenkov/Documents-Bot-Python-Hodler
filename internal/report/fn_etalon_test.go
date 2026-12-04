@@ -211,6 +211,58 @@ func TestReportUsesNBKRRates(t *testing.T) {
 	}
 }
 
+func TestReportWithExchangeExtras(t *testing.T) {
+	ctx := context.Background()
+	st := testStore(t)
+	companies, _ := st.Companies(ctx)
+	settings, _ := st.Settings(ctx)
+	rates := map[string]float64{}
+	for _, d := range monthDaysOf("2026-11") {
+		rates[d] = 1.0657
+	}
+	day := time.Date(2026, 11, 13, 0, 0, 0, 0, time.UTC)
+	day2 := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "fn.xlsx")
+	err := BuildFNReportEtalon(path, &FNOptions{
+		Month: "2026-11", Companies: companies, Settings: settings, Rates: rates,
+		ExtraBuy: []ExtraRow{
+			{Date: day, Name: "Exchange Management LLC ИНН 400429461", Resident: "Нерезидент",
+				VAType: "USDT", Rate: 84.759249, Rub: 500000, USDT: 5899.061164},
+			{Date: day, Name: "Ашихмин Данила Дмитриевич ID HD5KWXRBNWR3", Resident: "Нерезидент",
+				VAType: "USDT", Rate: 85.113849, Rub: 468.31, USDT: 5.502107},
+		},
+		ExtraSale: []ExtraRow{
+			{Date: day2, Name: "Волков Павел Владимирович ID HDXQHW4HJA37", Resident: "Нерезидент",
+				VAType: "USDT", Rate: 80.2965, Rub: 566090.33, USDT: 7050},
+		},
+	})
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	f, err := excelize.OpenFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	// Покупка: 2 строки биржи + Итого
+	if v, _ := f.GetCellValue("Покупка", "C4"); !strings.Contains(v, "Exchange Management LLC") {
+		t.Fatalf("Покупка C4 = %q", v)
+	}
+	if v, _ := f.GetCellValue("Покупка", "A6"); v != "Итого" {
+		t.Fatalf("Покупка A6 = %q (ожидалось Итого)", v)
+	}
+	// Продажа: 1 строка + Итого
+	if v, _ := f.GetCellValue("Продажа", "C4"); !strings.Contains(v, "Волков") {
+		t.Fatalf("Продажа C4 = %q", v)
+	}
+	if v, _ := f.GetCellValue("Продажа", "A5"); v != "Итого" {
+		t.Fatalf("Продажа A5 = %q", v)
+	}
+	if v, _ := f.GetCellValue("Продажа", "M4"); v != "7050" && v != "7,050.00" {
+		t.Fatalf("Продажа M4 = %q", v)
+	}
+}
+
 func monthDaysOf(month string) []string {
 	t, err := time.Parse("2006-01", month)
 	if err != nil {

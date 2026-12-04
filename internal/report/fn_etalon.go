@@ -32,6 +32,22 @@ type FNOptions struct {
 	// Курсы НБКР по датам (приоритетнее встроенной таблицы 2026).
 	Rates    map[string]float64 // RUB за 1 сом
 	USDRates map[string]float64 // сомов за 1 USD
+
+	// Дополнительные строки из админки биржи: физлица/юрлица.
+	ExtraBuy  []ExtraRow // в лист «Покупка» (клиент купил у нас, RUB→ВА)
+	ExtraSale []ExtraRow // в лист «Продажа» (клиент продал нам, ВА→RUB)
+}
+
+// ExtraRow — строка из биржи для отчёта ФН.
+type ExtraRow struct {
+	Date     time.Time
+	Name     string
+	Resident string
+	VAType   string
+	Rate     float64
+	Rub      float64
+	USDT     float64
+	Wallet   string
 }
 
 func (o *FNOptions) companyByID(id int64) *storage.Company {
@@ -334,31 +350,26 @@ func fillSaleSheet(f *excelize.File, st *styles, o *FNOptions, rubLast int) (tot
 	styleRange(f, sheet, 1, 3, 13, 3, st.header)
 
 	row, n := 4, 0
-	for _, b := range o.Buybacks {
-		dateISO := b.BuyDateISO
-		name, _, resident := o.supplierRow(b)
-		va := "USDT"
-		if strings.Contains(strings.ToUpper(b.Note), "USDC") {
-			va = "USDC"
-		}
+	for _, t := range saleRows(o) {
+		dateISO := t.date.Format("2006-01-02")
 		n++
 		put(f, sheet, 1, row, n)
 		put(f, sheet, 2, row, dated(dateISO))
-		put(f, sheet, 3, row, name)
-		put(f, sheet, 4, row, resident)
-		put(f, sheet, 5, row, va)
-		put(f, sheet, 6, row, b.Rate)
-		put(f, sheet, 7, row, b.RubAmount)
+		put(f, sheet, 3, row, t.name)
+		put(f, sheet, 4, row, t.resident)
+		put(f, sheet, 5, row, t.va)
+		put(f, sheet, 6, row, t.rate)
+		put(f, sheet, 7, row, t.rub)
 		if rate, exact := o.rubRate(dateISO); rate > 0 && exact {
 			put(f, sheet, 8, row, fmt.Sprintf("=VLOOKUP(B%d,RUB!$A$2:$B$%d,2,FALSE)*G%d", row, rubLast, row))
 		} else if rate > 0 {
-			put(f, sheet, 8, row, util.Round2(b.RubAmount*rate))
+			put(f, sheet, 8, row, util.Round2(t.rub*rate))
 		}
 		put(f, sheet, 9, row, "Безналичный")
 		put(f, sheet, 10, row, o.Settings["wallet"])
-		put(f, sheet, 11, row, b.SupplierWallet)
+		put(f, sheet, 11, row, t.wallet)
 		put(f, sheet, 12, row, "Да")
-		put(f, sheet, 13, row, util.Round2(b.USDT()))
+		put(f, sheet, 13, row, util.Round2(t.usdt))
 		styleRange(f, sheet, 1, row, 13, row, st.cell)
 		styleRange(f, sheet, 2, row, 2, row, st.date)
 		styleRange(f, sheet, 7, row, 8, row, st.money)
@@ -406,27 +417,26 @@ func fillBuySheet(f *excelize.File, st *styles, o *FNOptions, rubLast int) (totR
 	styleRange(f, sheet, 1, 3, 13, 3, st.header)
 
 	row, n := 4, 0
-	for _, d := range o.sellDeals() {
-		dateISO := d.DealDateISO
-		name, _, resident := o.counterparty(d)
+	for _, t := range buyRows(o) {
+		dateISO := t.date.Format("2006-01-02")
 		n++
 		put(f, sheet, 1, row, n)
 		put(f, sheet, 2, row, dated(dateISO))
-		put(f, sheet, 3, row, name)
-		put(f, sheet, 4, row, resident)
-		put(f, sheet, 5, row, d.VAType)
-		put(f, sheet, 6, row, util.ToFloat(d.ExchangeRate))
-		put(f, sheet, 7, row, d.FiatAmount)
+		put(f, sheet, 3, row, t.name)
+		put(f, sheet, 4, row, t.resident)
+		put(f, sheet, 5, row, t.va)
+		put(f, sheet, 6, row, t.rate)
+		put(f, sheet, 7, row, t.rub)
 		if rate, exact := o.rubRate(dateISO); rate > 0 && exact {
 			put(f, sheet, 8, row, fmt.Sprintf("=VLOOKUP(B%d,RUB!$A$2:$B$%d,2,FALSE)*G%d", row, rubLast, row))
 		} else if rate > 0 {
-			put(f, sheet, 8, row, util.Round2(d.FiatAmount*rate))
+			put(f, sheet, 8, row, util.Round2(t.rub*rate))
 		}
 		put(f, sheet, 9, row, "Безналичный")
-		put(f, sheet, 10, row, d.OperatorWallet)
-		put(f, sheet, 11, row, d.ClientWallet)
+		put(f, sheet, 10, row, o.Settings["wallet"])
+		put(f, sheet, 11, row, t.wallet)
 		put(f, sheet, 12, row, "Да")
-		put(f, sheet, 13, row, util.Round2(d.VAAmount))
+		put(f, sheet, 13, row, util.Round2(t.usdt))
 		styleRange(f, sheet, 1, row, 13, row, st.cell)
 		styleRange(f, sheet, 2, row, 2, row, st.date)
 		styleRange(f, sheet, 7, row, 8, row, st.money)
@@ -895,11 +905,11 @@ func fillProfit(f *excelize.File, st *styles, o *FNOptions, saleTot, saleLast, b
 	put(f, sheet, 1, 4, "Выручка от продажи USDT клиентам (лист «Покупка»)")
 	put(f, sheet, 2, 4, fmt.Sprintf("=Покупка!G%d", buyTot))
 	put(f, sheet, 3, 4, fmt.Sprintf("=Покупка!H%d", buyTot))
-	put(f, sheet, 4, 4, "USDT "+util.RU(sumUSDT(o.sellDeals()), 2)+" справочно")
+	put(f, sheet, 4, 4, "USDT "+util.RU(sumUSDT(o.sellDeals())+sumExtra(o.ExtraBuy), 2)+" справочно")
 	put(f, sheet, 1, 5, "Закуплено USDT у поставщиков и клиентов (лист «Продажа»)")
 	put(f, sheet, 2, 5, fmt.Sprintf("=Продажа!G%d", saleTot))
 	put(f, sheet, 3, 5, fmt.Sprintf("=Продажа!H%d", saleTot))
-	put(f, sheet, 4, 5, "USDT "+util.RU(sumBuyUSDT(o.Buybacks), 2)+" справочно")
+	put(f, sheet, 4, 5, "USDT "+util.RU(sumBuyUSDT(o.Buybacks)+sumExtra(o.ExtraSale), 2)+" справочно")
 	put(f, sheet, 1, 6, "Себестоимость проданных USDT")
 	put(f, sheet, 3, 6, fmt.Sprintf("=Покупка!M%d*(Продажа!H%d/Продажа!M%d)", buyTot, saleTot, saleTot))
 	put(f, sheet, 4, 6, "проданные USDT × средняя цена закупки")
@@ -954,6 +964,14 @@ func sumUSDT(deals []*storage.Deal) float64 {
 	s := 0.0
 	for _, d := range deals {
 		s += d.VAAmount
+	}
+	return s
+}
+
+func sumExtra(rows []ExtraRow) float64 {
+	s := 0.0
+	for _, r := range rows {
+		s += r.USDT
 	}
 	return s
 }

@@ -25,6 +25,7 @@ import (
 	"hodler-doc-bot/internal/bot"
 	"hodler-doc-bot/internal/cleanup"
 	"hodler-doc-bot/internal/config"
+	"hodler-doc-bot/internal/exchange"
 	"hodler-doc-bot/internal/importer"
 	"hodler-doc-bot/internal/nbkr"
 	"hodler-doc-bot/internal/pdf"
@@ -333,6 +334,7 @@ func runReportFN(ctx context.Context, cfg *config.Config, st *storage.Store, arg
 	month := fs.String("month", time.Now().Format("2006-01"), "месяц YYYY-MM")
 	out := fs.String("out", cfg.OutputDir, "каталог для файлов")
 	doPDF := fs.Bool("pdf", false, "ещё и PDF (LibreOffice)")
+	token := fs.String("token", "", "Bearer token админки биржи — добавить конвертации/физлиц в отчёт")
 	_ = fs.Parse(args)
 	if fs.Arg(0) != "" {
 		*month = fs.Arg(0)
@@ -374,10 +376,27 @@ func runReportFN(ctx context.Context, cfg *config.Config, st *storage.Store, arg
 		fmt.Printf("⚠️ курсы НБКР не обновлены (%v) — отчёт по встроенным курсам\n", err)
 	}
 	path := filepath.Join(*out, "ФН_"+*month+".xlsx")
+	var extraBuy, extraSale []report.ExtraRow
+	if *token != "" {
+		buy, sell, err := exchange.Build(ctx, *token, *month, nil)
+		if err != nil {
+			return fmt.Errorf("данные биржи: %w", err)
+		}
+		for _, r := range buy {
+			extraBuy = append(extraBuy, report.ExtraRow{Date: r.Date, Name: r.Name, Resident: r.Resident,
+				VAType: r.VAType, Rate: r.Rate, Rub: r.Rub, USDT: r.USDT})
+		}
+		for _, r := range sell {
+			extraSale = append(extraSale, report.ExtraRow{Date: r.Date, Name: r.Name, Resident: r.Resident,
+				VAType: r.VAType, Rate: r.Rate, Rub: r.Rub, USDT: r.USDT})
+		}
+		fmt.Printf("Биржа: покупок (₽→ВА) — %d, продаж (ВА→₽) — %d\n", len(extraBuy), len(extraSale))
+	}
 	opts := &report.FNOptions{
 		Month: *month, Deals: reportable, Buybacks: buybacks, Companies: companies,
 		Settings: settings, FlatRate: util.ToFloat(settings["kgs_rate"]),
 		Rates: rates.Rub, USDRates: rates.Usd,
+		ExtraBuy: extraBuy, ExtraSale: extraSale,
 	}
 	if err := report.BuildFNReportEtalon(path, opts); err != nil {
 		return err

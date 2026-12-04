@@ -425,6 +425,8 @@ func (a *App) onMessage(c *Ctx) {
 		a.dealsPeriodFromInput(c, text)
 	case state == stDealsPeriodTo:
 		a.dealsPeriodToInput(c, text)
+	case state == stReportToken:
+		a.reportTokenInput(c, text)
 	case state == "":
 		// вне диалога — подскажем, где меню
 		if text != "" {

@@ -44,6 +44,7 @@ const (
 	stActEditField      = "act:edit_field"
 
 	stReportRate    = "report:kgs_rate"
+	stReportToken   = "report:token"
 	stTplWaiting    = "tpl:waiting_file"
 	stVarKey        = "var:key"
 	stVarLabel      = "var:label"

@@ -30,7 +30,7 @@ func TestImportBuybacksRealCSV(t *testing.T) {
 	ctx := context.Background()
 	st := testStore(t)
 
-	res, err := ImportBuybacks(ctx, st, buybacksCSV, false, true)
+	res, err := ImportBuybacks(ctx, st, buybacksCSV, false, false)
 	if err != nil {
 		t.Fatalf("import: %v", err)
 	}
@@ -72,7 +72,7 @@ func TestImportBuybacksRealCSV(t *testing.T) {
 	}
 
 	// повторный импорт — всё дубли
-	res2, err := ImportBuybacks(ctx, st, buybacksCSV, false, true)
+	res2, err := ImportBuybacks(ctx, st, buybacksCSV, false, false)
 	if err != nil {
 		t.Fatalf("re-import: %v", err)
 	}

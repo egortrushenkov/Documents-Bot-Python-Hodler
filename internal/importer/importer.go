@@ -22,36 +22,36 @@ type ResultBuybacks struct {
 
 // ImportBuybacks — заводит откупки из CSV:
 // Дата;Поставщик;ИНН;USDT;RUB;Курс;Хэш;Заметка.
-// Поставщики создаются в справочнике (с ИНН); дубли (дата+поставщик+сумма) пропускаются.
-// Если за месяц в базе уже есть откупки, импорт не выполняется без force —
-// защита от дублей, когда откупки уже заведены в боте.
+// Поставщики создаются в справочнике (с ИНН). Дубли определяются по
+// дата + поставщик (без учёта кавычек/регистра) + сумма и пропускаются —
+// поэтому повторный запуск безопасен и дозаводит только недостающие откупки.
 func ImportBuybacks(ctx context.Context, st *storage.Store, path string, dry, force bool) (ResultBuybacks, error) {
 	var res ResultBuybacks
 	rows, err := readCSV(path)
 	if err != nil {
 		return res, err
 	}
-	// какие месяцы есть в CSV и сколько откупок уже есть в базе
-	months := map[string]bool{}
+	// существующие откупки по месяцам (для защиты от дублей)
+	existing := map[string][]*storage.Buyback{}
 	for _, rec := range rows {
 		if len(rec) < 6 {
 			continue
 		}
-		if iso, _ := normDate(rec[0]); len(iso) >= 7 {
-			months[iso[:7]] = true
+		iso, _ := normDate(rec[0])
+		if len(iso) < 7 {
+			continue
 		}
-	}
-	for m := range months {
-		existing, err := st.BuybacksForReportMonth(ctx, m)
+		month := iso[:7]
+		if _, ok := existing[month]; ok {
+			continue
+		}
+		list, err := st.BuybacksForMonth(ctx, month)
 		if err != nil {
 			return res, err
 		}
-		if len(existing) > 0 && !force {
-			return res, fmt.Errorf("за %s в базе уже %d откупок — похоже, они уже заведены в боте; "+
-				"импорт остановлен, чтобы не задвоить. Если нужно добавить ещё — повторите с -force", m, len(existing))
-		}
+		existing[month] = list
 	}
-	for i, rec := range rows {
+	for _, rec := range rows {
 		if len(rec) < 6 {
 			continue
 		}
@@ -73,12 +73,20 @@ func ImportBuybacks(ctx context.Context, st *storage.Store, path string, dry, fo
 			note = strings.TrimSpace(rec[7])
 		}
 		if supplier == "" || rub <= 0 || rate <= 0 {
-			_ = i
 			continue
 		}
-		if id, err := st.FindBuyback(ctx, iso, supplier, rub); err != nil {
-			return res, err
-		} else if id > 0 {
+		// дубль: та же дата, поставщик (без кавычек/регистра) и сумма
+		dup := false
+		if !force {
+			for _, b := range existing[iso[:7]] {
+				if b.BuyDateISO == iso && normName(b.SupplierName) == normName(supplier) &&
+					sameAmount(b.RubAmount, rub) {
+					dup = true
+					break
+				}
+			}
+		}
+		if dup {
 			res.Skipped++
 			continue
 		}
@@ -99,6 +107,7 @@ func ImportBuybacks(ctx context.Context, st *storage.Store, path string, dry, fo
 			if _, err := st.AddBuyback(ctx, b, nil); err != nil {
 				return res, err
 			}
+			existing[iso[:7]] = append(existing[iso[:7]], b)
 		}
 		res.Added++
 	}

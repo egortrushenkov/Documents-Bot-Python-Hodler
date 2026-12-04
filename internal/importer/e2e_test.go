@@ -18,7 +18,7 @@ import (
 func TestReportTotalsAfterImport(t *testing.T) {
 	ctx := context.Background()
 	st := testStore(t)
-	if _, err := ImportBuybacks(ctx, st, buybacksCSV, false, true); err != nil {
+	if _, err := ImportBuybacks(ctx, st, buybacksCSV, false, false); err != nil {
 		t.Fatalf("import: %v", err)
 	}
 	buybacks, err := st.BuybacksForReportMonth(ctx, "2026-11")

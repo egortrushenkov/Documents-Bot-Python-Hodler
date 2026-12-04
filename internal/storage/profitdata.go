@@ -163,8 +163,26 @@ func (s *Store) Suppliers(ctx context.Context) ([]Supplier, error) {
 }
 
 // UpsertSupplier — создаёт поставщика или дополняет его ИНН/кошелёк/резидентство.
+// Совпадение имени — без учёта регистра, кавычек и пробелов
+// («ООО «БРАЙТУМ»» и «ООО "БРАЙТУМ"» — один поставщик).
 func (s *Store) UpsertSupplier(ctx context.Context, name, inn, wallet, resident string) (int64, error) {
 	name = strings.TrimSpace(name)
+	if list, err := s.Suppliers(ctx); err == nil {
+		for _, sp := range list {
+			if normSupplierName(sp.Name) == normSupplierName(name) {
+				id := sp.ID
+				if inn != "" || wallet != "" || resident != "" {
+					if _, err := s.db.ExecContext(ctx,
+						`UPDATE suppliers SET inn=COALESCE(NULLIF(?,''),inn), wallet=COALESCE(NULLIF(?,''),wallet),
+						 resident=COALESCE(NULLIF(?,''),resident) WHERE id=?`,
+						strings.TrimSpace(inn), strings.TrimSpace(wallet), strings.TrimSpace(resident), id); err != nil {
+						return 0, err
+					}
+				}
+				return id, nil
+			}
+		}
+	}
 	if _, err := s.db.ExecContext(ctx, "INSERT OR IGNORE INTO suppliers (name) VALUES (?)", name); err != nil {
 		return 0, err
 	}
@@ -179,6 +197,12 @@ func (s *Store) UpsertSupplier(ctx context.Context, name, inn, wallet, resident 
 	var id int64
 	err := s.db.QueryRowContext(ctx, "SELECT id FROM suppliers WHERE name=?", name).Scan(&id)
 	return id, err
+}
+
+// normSupplierName — ключ сравнения названий поставщиков.
+func normSupplierName(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	return strings.NewReplacer("«", "", "»", "", "\"", "", "“", "", "”", "", " ", "", "-", "", "\u00a0", "").Replace(s)
 }
 
 // EnsureSupplier возвращает id поставщика, создавая его при необходимости.

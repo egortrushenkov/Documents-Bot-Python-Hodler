@@ -262,7 +262,13 @@ func ImportHashes(ctx context.Context, st *storage.Store, path string, dry, clos
 		}
 		iso, _ := normDate(rec[0])
 		hash := strings.TrimSpace(rec[7])
-		if iso == "" || hash == "" || hash == "-" || len(hash) < 40 {
+		if iso == "" {
+			continue
+		}
+		// хэш есть — проставим; строки без хэша тоже обрабатываем, чтобы
+		// закрыть совпавшие сделки (у части сделок хэш неизвестен)
+		hasHash := hash != "" && hash != "-" && len(hash) >= 40
+		if !hasHash && !closeDeals {
 			continue
 		}
 		month := iso[:7]
@@ -279,7 +285,7 @@ func ImportHashes(ctx context.Context, st *storage.Store, path string, dry, clos
 		if no != "" {
 			for _, d := range monthDeals[month] {
 				if strings.TrimSpace(d.DealNumber) == no && d.DealDateISO == iso {
-					if !dry {
+					if hasHash && !dry {
 						if err := st.SetDealFirstTxHash(ctx, d.ID, hash); err != nil {
 							return res, err
 						}
@@ -300,7 +306,7 @@ func ImportHashes(ctx context.Context, st *storage.Store, path string, dry, clos
 		if !matched {
 			for _, d := range monthDeals[month] {
 				if d.DealDateISO == iso && containsNorm(d.ClientName+" "+d.ClientINN, client) && sameAmount(d.FiatAmount, rub) {
-					if !dry {
+					if hasHash && !dry {
 						if err := st.SetDealFirstTxHash(ctx, d.ID, hash); err != nil {
 							return res, err
 						}
@@ -328,7 +334,7 @@ func ImportHashes(ctx context.Context, st *storage.Store, path string, dry, clos
 			}
 			if len(cands) == 1 {
 				d := cands[0]
-				if !dry {
+				if hasHash && !dry {
 					if err := st.SetDealFirstTxHash(ctx, d.ID, hash); err != nil {
 						return res, err
 					}
@@ -347,7 +353,7 @@ func ImportHashes(ctx context.Context, st *storage.Store, path string, dry, clos
 		if !matched {
 			for _, b := range monthBbs[month] {
 				if b.BuyDateISO == iso && containsNorm(b.SupplierName, client) && sameAmount(b.RubAmount, rub) {
-					if !dry {
+					if hasHash && !dry {
 						if err := st.SetBuybackHash(ctx, b.ID, hash); err != nil {
 							return res, err
 						}
@@ -358,7 +364,7 @@ func ImportHashes(ctx context.Context, st *storage.Store, path string, dry, clos
 				}
 			}
 		}
-		if !matched {
+		if !matched && hasHash {
 			res.NotFound++
 			if len(res.Unmatched) < 40 {
 				res.Unmatched = append(res.Unmatched,

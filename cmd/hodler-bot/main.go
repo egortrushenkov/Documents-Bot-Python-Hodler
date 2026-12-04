@@ -108,9 +108,11 @@ func run() error {
 		return runRatesFetch(ctx, cfg, st, os.Args[2:])
 	case "close-deals":
 		return runCloseDeals(ctx, cfg, st, os.Args[2:])
+	case "unclose-deals":
+		return runUncloseDeals(ctx, cfg, st, os.Args[2:])
 	case "", "run":
 	default:
-		return fmt.Errorf("неизвестная команда %q (run | migrate [-status] | backup <файл> | export | import | purge-deals | import-buybacks | import-deals | import-hashes | report-fn | rates-fetch)", cmd)
+		return fmt.Errorf("неизвестная команда %q (run | migrate [-status] | backup <файл> | export | import | purge-deals | import-buybacks | import-deals | import-hashes | report-fn | rates-fetch | close-deals | unclose-deals)", cmd)
 	}
 
 	if cfg.BotToken == "" {
@@ -517,5 +519,56 @@ func runImportDeals(ctx context.Context, cfg *config.Config, st *storage.Store, 
 		fmt.Printf("Добавлено сделок — %d, уже было — %d (новых клиентов: %d)\n",
 			res.Added, res.Skipped, res.CompaniesCreated)
 	}
+	return nil
+}
+
+// ─── Откат закрытия сделок ───────────────────────────────────────────────────
+
+// runUncloseDeals — откатывает принудительное закрытие: снимает акт у сделок,
+// где оплата или USDT не отмечены (сделки возвращаются в «В работе»).
+func runUncloseDeals(ctx context.Context, cfg *config.Config, st *storage.Store, args []string) error {
+	fs := flag.NewFlagSet("unclose-deals", flag.ExitOnError)
+	month := fs.String("month", "", "месяц YYYY-MM (пусто — все месяцы)")
+	dry := fs.Bool("dry-run", false, "только показать, что будет открыто")
+	yes := fs.Bool("yes", false, "подтвердить откат")
+	_ = fs.Parse(args)
+	if *month != "" {
+		if _, err := time.Parse("2006-01", *month); err != nil {
+			return fmt.Errorf("месяц в формате YYYY-MM, например 2026-11")
+		}
+	}
+	if _, err := st.Migrate(ctx, cfg.BackupBeforeMigrate); err != nil {
+		return err
+	}
+	deals, err := st.DealsClosedWithoutStages(ctx, *month)
+	if err != nil {
+		return err
+	}
+	if len(deals) == 0 {
+		fmt.Println("Сделок, закрытых без этапов оплаты/USDT, нет — откатывать нечего.")
+		return nil
+	}
+	fmt.Printf("Сделок, закрытых без этапов оплаты/USDT: %d%s\n", len(deals), monthSuffix(*month))
+	for _, d := range deals {
+		fmt.Printf("  №%s · %s · %s · %s\n", d.DealNumber, d.DealDate, d.ClientName, util.RUAmount(d.FiatAmount)+" ₽")
+	}
+	if *dry {
+		fmt.Printf("DRY-RUN: акт будет снят у %d сделок (вернутся в «В работе»)\n", len(deals))
+		return nil
+	}
+	if !*yes {
+		fmt.Println("Чтобы откатить, повторите с флагом -yes (перед изменением будет резервная копия БД).")
+		return nil
+	}
+	backup := fmt.Sprintf("%s.before-unclose-%s", cfg.DBPath, time.Now().Format("20060102-150405"))
+	if err := st.BackupTo(ctx, backup); err != nil {
+		return fmt.Errorf("резервная копия: %w", err)
+	}
+	fmt.Println("Резервная копия:", backup)
+	n, err := st.ReopenDealsClosedWithoutStages(ctx, *month)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Открыто заново сделок: %d. Они снова в «В работе» на своём этапе.\n", n)
 	return nil
 }

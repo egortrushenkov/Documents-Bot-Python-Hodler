@@ -3,6 +3,7 @@ package report
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/xuri/excelize/v2"
@@ -142,7 +143,7 @@ func CollectReferrals(companies []*storage.Company, deals []*storage.Deal) (*ref
 		out = append(out, *s)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Referral > out[j].Referral })
-	sort.SliceStable(b.deals, func(i, j int) bool { return b.deals[i].Date < b.deals[j].Date })
+	sort.SliceStable(b.deals, func(i, j int) bool { return b.deals[i].Date > b.deals[j].Date })
 	return b, out
 }
 
@@ -157,8 +158,22 @@ func FillRefPercent(sum []ReferralSummary, refs []storage.Referrer) {
 	}
 }
 
-// BuildReferralReport — XLSX: сводка по рефералам, по компаниям, по сделкам.
-func BuildReferralReport(path string, refs []storage.Referrer, companies []*storage.Company, deals []*storage.Deal) error {
+// RefPayoutRow — выплата рефералу.
+type RefPayoutRow struct {
+	Date     string
+	Referrer string
+	USDT     float64
+	Rub      float64
+	Period   string
+	Note     string
+	By       string
+}
+
+// BuildReferralReport — XLSX: сводка по рефералам, по компаниям, по сделкам и выплатам.
+// deals — уже отфильтрованные по периоду; payouts — выплаты за период.
+// Заголовок периодa: "Ноябрь 2026" или "за всё время".
+func BuildReferralReport(path string, refs []storage.Referrer, companies []*storage.Company,
+	deals []*storage.Deal, payouts []*storage.TreasuryOp, periodTitle string) error {
 	b, summary := CollectReferrals(companies, deals)
 	FillRefPercent(summary, refs)
 
@@ -181,8 +196,13 @@ func BuildReferralReport(path string, refs []storage.Referrer, companies []*stor
 	if err := f.SetSheetName("Sheet1", "Сводка"); err != nil {
 		return err
 	}
+	paid := map[string]float64{}
+	for _, p := range payouts {
+		paid[p.ReferrerName] += p.USDT
+	}
 	header("Сводка", []string{"Реферал", "Процент, %", "Клиентов", "Сделок", "Объём, ₽",
-		"Объём, USDT", "ЧКД, USDT", "Налог 5%, USDT", "Реферальные, USDT", "Реферальные, ₽"})
+		"Объём, USDT", "ЧКД, USDT", "Налог 5%, USDT", "Начислено, USDT", "Начислено, ₽",
+		"Выплачено, USDT", "К выплате, USDT"})
 	r := 2
 	var tot ReferralSummary
 	for _, s := range summary {
@@ -196,8 +216,10 @@ func BuildReferralReport(path string, refs []storage.Referrer, companies []*stor
 		put(f, "Сводка", 8, r, util.Round2(s.Tax))
 		put(f, "Сводка", 9, r, util.Round2(s.Referral))
 		put(f, "Сводка", 10, r, util.Round2(s.ReferralR))
-		styleRange(f, "Сводка", 1, r, 10, r, st.cell)
-		styleRange(f, "Сводка", 5, r, 10, r, st.money)
+		put(f, "Сводка", 11, r, util.Round2(paid[s.Name]))
+		put(f, "Сводка", 12, r, util.Round2(s.Referral-paid[s.Name]))
+		styleRange(f, "Сводка", 1, r, 12, r, st.cell)
+		styleRange(f, "Сводка", 5, r, 12, r, st.money)
 		tot.Rub += s.Rub
 		tot.USDT += s.USDT
 		tot.CKD += s.CKD
@@ -209,15 +231,12 @@ func BuildReferralReport(path string, refs []storage.Referrer, companies []*stor
 	}
 	put(f, "Сводка", 1, r, "Итого")
 	put(f, "Сводка", 4, r, tot.Deals)
-	put(f, "Сводка", 5, r, fmt.Sprintf("=SUM(E2:E%d)", r-1))
-	put(f, "Сводка", 6, r, fmt.Sprintf("=SUM(F2:F%d)", r-1))
-	put(f, "Сводка", 7, r, fmt.Sprintf("=SUM(G2:G%d)", r-1))
-	put(f, "Сводка", 8, r, fmt.Sprintf("=SUM(H2:H%d)", r-1))
-	put(f, "Сводка", 9, r, fmt.Sprintf("=SUM(I2:I%d)", r-1))
-	put(f, "Сводка", 10, r, fmt.Sprintf("=SUM(J2:J%d)", r-1))
-	styleRange(f, "Сводка", 1, r, 10, r, st.cell)
+	for col, letter := range map[int]string{5: "E", 6: "F", 7: "G", 8: "H", 9: "I", 10: "J", 11: "K", 12: "L"} {
+		put(f, "Сводка", col, r, fmt.Sprintf("=SUM(%s2:%s%d)", letter, letter, r-1))
+	}
+	styleRange(f, "Сводка", 1, r, 12, r, st.cell)
 	styleRange(f, "Сводка", 1, r, 1, r, st.totalLabel)
-	styleRange(f, "Сводка", 5, r, 10, r, st.totalMoney)
+	styleRange(f, "Сводка", 5, r, 12, r, st.totalMoney)
 
 	// ── По компаниям ──
 	if _, err := f.NewSheet("По компаниям"); err != nil {
@@ -279,10 +298,48 @@ func BuildReferralReport(path string, refs []storage.Referrer, companies []*stor
 		r++
 	}
 
+	// ── Выплаты ──
+	if _, err := f.NewSheet("Выплаты"); err != nil {
+		return err
+	}
+	header("Выплаты", []string{"Дата", "Реферал", "Сумма, USDT", "Сумма, ₽", "За период", "Примечание", "Кто внёс"})
+	rows := make([]RefPayoutRow, 0, len(payouts))
+	for _, p := range payouts {
+		period := ""
+		if p.PeriodFrom != "" || p.PeriodTo != "" {
+			period = strings.TrimSpace(p.PeriodFrom + " — " + p.PeriodTo)
+		}
+		rows = append(rows, RefPayoutRow{Date: ruDate(p.OpDate), Referrer: p.ReferrerName,
+			USDT: p.USDT, Rub: p.Rub, Period: period, Note: p.Note, By: p.CreatedBy})
+	}
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Date > rows[j].Date })
+	r = 2
+	for _, p := range rows {
+		put(f, "Выплаты", 1, r, p.Date)
+		put(f, "Выплаты", 2, r, p.Referrer)
+		put(f, "Выплаты", 3, r, util.Round2(p.USDT))
+		put(f, "Выплаты", 4, r, util.Round2(p.Rub))
+		put(f, "Выплаты", 5, r, p.Period)
+		put(f, "Выплаты", 6, r, p.Note)
+		put(f, "Выплаты", 7, r, p.By)
+		styleRange(f, "Выплаты", 1, r, 7, r, st.cell)
+		styleRange(f, "Выплаты", 3, r, 4, r, st.money)
+		r++
+	}
+	if len(rows) > 0 {
+		put(f, "Выплаты", 2, r, "Итого")
+		put(f, "Выплаты", 3, r, fmt.Sprintf("=SUM(C2:C%d)", r-1))
+		put(f, "Выплаты", 4, r, fmt.Sprintf("=SUM(D2:D%d)", r-1))
+		styleRange(f, "Выплаты", 1, r, 7, r, st.cell)
+		styleRange(f, "Выплаты", 2, r, 2, r, st.totalLabel)
+		styleRange(f, "Выплаты", 3, r, 4, r, st.totalMoney)
+	}
+
 	widths := map[string][]float64{
-		"Сводка":        {30, 12, 10, 10, 16, 14, 14, 14, 16, 16},
-		"По компаниям":  {24, 36, 16, 12, 9, 16, 14, 14, 14, 16, 16},
-		"По сделкам":    {12, 8, 22, 32, 30, 15, 12, 12, 14, 14, 14, 14, 14},
+		"Сводка":       {30, 10, 9, 9, 16, 14, 14, 14, 16, 16, 16, 16},
+		"По компаниям": {24, 36, 16, 12, 9, 16, 14, 14, 14, 16, 16},
+		"По сделкам":   {12, 8, 22, 32, 30, 15, 12, 12, 14, 14, 14, 14, 14},
+		"Выплаты":      {12, 24, 16, 16, 22, 40, 18},
 	}
 	for sheet, ws := range widths {
 		for i, w := range ws {
@@ -290,7 +347,8 @@ func BuildReferralReport(path string, refs []storage.Referrer, companies []*stor
 			_ = f.SetColWidth(sheet, col, col, w)
 		}
 	}
-	_ = f.SetCellValue("Сводка", "A"+fmt.Sprint(r+2),
+	note := "Период: " + periodTitle + ". "
+	_ = f.SetCellValue("Сводка", "A"+fmt.Sprint(r+2), note+
 		"Сформировано "+time.Now().Format("02.01.2006 15:04")+": ЧКД/налог/реферал — по журналу сделок (profit.Compute)")
 	_ = f.SetCellStyle("Сводка", "A"+fmt.Sprint(r+2), "A"+fmt.Sprint(r+2), st.bold)
 	f.SetActiveSheet(0)

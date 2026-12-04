@@ -130,6 +130,21 @@ func (s *Store) UpdateTreasuryOp(ctx context.Context, o *TreasuryOp) error {
 	return err
 }
 
+// ReferralPayouts — выплаты рефералам за период (fromISO/toISO могут быть пустыми).
+func (s *Store) ReferralPayouts(ctx context.Context, fromISO, toISO string) ([]*TreasuryOp, error) {
+	q := "WHERE kind IN ('referral','referral_adj')"
+	args := []any{}
+	if fromISO != "" {
+		q += " AND op_date>=?"
+		args = append(args, fromISO)
+	}
+	if toISO != "" {
+		q += " AND op_date<=?"
+		args = append(args, toISO)
+	}
+	return s.queryOps(ctx, q+" ORDER BY op_date DESC, id DESC", args...)
+}
+
 // ReferrerOps — выплаты и ручные начисления реферала за всё время.
 func (s *Store) ReferrerOps(ctx context.Context, name string) ([]*TreasuryOp, error) {
 	return s.queryOps(ctx, "WHERE referrer_name=? AND kind IN ('referral','referral_adj') ORDER BY op_date, id", name)

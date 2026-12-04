@@ -46,8 +46,9 @@ func (a *App) showReferrers(c *Ctx, prefix string) {
 	c.Reply(strings.Join(lines, "\n"), ikb(rows...))
 }
 
-// sendReferralTable — подробная таблица: сводка по рефералам, по компаниям, по сделкам.
-func (a *App) sendReferralTable(c *Ctx) {
+// sendReferralTable — подробная таблица: сводка по рефералам, по компаниям,
+// по сделкам и выплатам. month пустой — за всё время.
+func (a *App) sendReferralTable(c *Ctx, month string) {
 	refs, err := a.st.Referrers(c)
 	if err != nil {
 		c.fail(err)
@@ -58,7 +59,23 @@ func (a *App) sendReferralTable(c *Ctx) {
 		c.fail(err)
 		return
 	}
-	deals, err := a.st.RecentDeals(c, 10000, 0)
+	var deals []*storage.Deal
+	fromISO, toISO, title := "", "", "за всё время"
+	if month == "" {
+		deals, err = a.st.RecentDeals(c, 10000, 0)
+	} else {
+		deals, err = a.st.DealsForMonth(c, month)
+		fromISO = month + "-01"
+		if t, perr := time.Parse("2006-01", month); perr == nil {
+			toISO = t.AddDate(0, 1, -1).Format("2006-01-02")
+		}
+		title = report.MonthLabel(month)
+	}
+	if err != nil {
+		c.fail(err)
+		return
+	}
+	payouts, err := a.st.ReferralPayouts(c, fromISO, toISO)
 	if err != nil {
 		c.fail(err)
 		return
@@ -75,12 +92,17 @@ func (a *App) sendReferralTable(c *Ctx) {
 	path := f.Name()
 	f.Close()
 	defer os.Remove(path)
-	if err := report.BuildReferralReport(path, refs, companies, deals); err != nil {
+	if err := report.BuildReferralReport(path, refs, companies, deals, payouts, title); err != nil {
 		c.fail(err)
 		return
 	}
-	name := "Рефералы_" + time.Now().Format("2006-01-02") + ".xlsx"
-	if _, err := c.SendFile(path, name, "👥 Таблица по рефералам: сводка, по компаниям, по сделкам", false); err != nil {
+	suffix := "за всё время"
+	if month != "" {
+		suffix = report.MonthLabel(month)
+	}
+	name := "Рефералы_" + strings.ReplaceAll(suffix, " ", "_") + ".xlsx"
+	caption := fmt.Sprintf("👥 Таблица по рефералам — %s\nСводка, по компаниям, по сделкам (от новых к старым), выплаты", suffix)
+	if _, err := c.SendFile(path, name, caption, false); err != nil {
 		c.fail(err)
 	}
 }
@@ -114,8 +136,31 @@ func (a *App) referrerCallback(c *Ctx, head, rest string) {
 		c.s.Clear()
 		a.showReferrers(c, "")
 	case "table":
+		if len(parts) == 1 {
+			// выбор периода
+			months, err := a.st.DealMonths(c)
+			if err != nil {
+				c.fail(err)
+				return
+			}
+			var rows []kbRow
+			rows = append(rows, row(btn("🗓 За всё время", "ref:table:all")))
+			for _, m := range months {
+				rows = append(rows, row(btn("📅 "+report.MonthLabel(m), "ref:table:m:"+m)))
+			}
+			rows = append(rows, row(btn("◀️ Назад", "ref:menu")))
+			c.Edit("👥 <b>Таблица по рефералам</b>\n\nВыберите период:", ikb(rows...))
+			return
+		}
 		c.Answer("⏳ Готовлю таблицу...", false)
-		a.sendReferralTable(c)
+		switch parts[1] {
+		case "all":
+			a.sendReferralTable(c, "")
+		case "m":
+			if len(parts) > 2 {
+				a.sendReferralTable(c, parts[2])
+			}
+		}
 	case "add":
 		c.s.Clear()
 		c.s.State = stRefName

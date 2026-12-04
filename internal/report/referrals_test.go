@@ -68,7 +68,13 @@ func TestBuildReferralReport(t *testing.T) {
 	deals, _ = st.RecentDeals(ctx, 1000, 0)
 
 	path := filepath.Join(t.TempDir(), "refs.xlsx")
-	if err := BuildReferralReport(path, refs, companies, deals); err != nil {
+	payouts := []*storage.TreasuryOp{
+		{ID: 1, OpDate: "2026-11-20", Kind: "referral", USDT: 100, ReferrerName: "Дмитрий Долинск",
+			Note: "выплата за ноябрь", PeriodFrom: "2026-11-01", PeriodTo: "2026-11-30", CreatedBy: "egor"},
+		{ID: 2, OpDate: "2026-11-28", Kind: "referral", USDT: 50, ReferrerName: "Дмитрий Долинск",
+			Note: "доплата", CreatedBy: "egor"},
+	}
+	if err := BuildReferralReport(path, refs, companies, deals, payouts, "Ноябрь 2026"); err != nil {
 		t.Fatalf("build: %v", err)
 	}
 	f, err := excelize.OpenFile(path)
@@ -76,15 +82,22 @@ func TestBuildReferralReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	want := []string{"Сводка", "По компаниям", "По сделкам"}
+	want := []string{"Сводка", "По компаниям", "По сделкам", "Выплаты"}
 	got := f.GetSheetList()
-	if len(got) != 3 {
+	if len(got) != 4 {
 		t.Fatalf("листов: %v", got)
 	}
 	for i, w := range want {
 		if got[i] != w {
 			t.Fatalf("лист %d: %q", i, got[i])
 		}
+	}
+	// выплаты: от последней даты к старшей
+	if v, _ := f.GetCellValue("Выплаты", "A2"); v != "28.11.2026" {
+		t.Fatalf("Выплаты A2 = %q (ожидалась последняя дата)", v)
+	}
+	if v, _ := f.GetCellValue("Выплаты", "C2"); v != "50" && v != "50.00" {
+		t.Fatalf("Выплаты C2 = %q", v)
 	}
 	if v, _ := f.GetCellValue("Сводка", "A2"); v != "Дмитрий Долинск" {
 		t.Fatalf("Сводка A2 = %q", v)

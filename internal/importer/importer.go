@@ -152,13 +152,13 @@ func ImportHashes(ctx context.Context, st *storage.Store, path string, dry, clos
 						if err := st.SetDealFirstTxHash(ctx, d.ID, hash); err != nil {
 							return res, err
 						}
-						closed, err := closeDealStages(ctx, st, d, closeDeals)
-						if err != nil {
-							return res, err
-						}
-						if closed {
-							res.Closed++
-						}
+					}
+					closed, err := applyClose(ctx, st, d, dry, closeDeals)
+					if err != nil {
+						return res, err
+					}
+					if closed {
+						res.Closed++
 					}
 					res.Deals++
 					matched = true
@@ -173,13 +173,13 @@ func ImportHashes(ctx context.Context, st *storage.Store, path string, dry, clos
 						if err := st.SetDealFirstTxHash(ctx, d.ID, hash); err != nil {
 							return res, err
 						}
-						closed, err := closeDealStages(ctx, st, d, closeDeals)
-						if err != nil {
-							return res, err
-						}
-						if closed {
-							res.Closed++
-						}
+					}
+					closed, err := applyClose(ctx, st, d, dry, closeDeals)
+					if err != nil {
+						return res, err
+					}
+					if closed {
+						res.Closed++
 					}
 					res.Deals++
 					matched = true
@@ -201,13 +201,13 @@ func ImportHashes(ctx context.Context, st *storage.Store, path string, dry, clos
 					if err := st.SetDealFirstTxHash(ctx, d.ID, hash); err != nil {
 						return res, err
 					}
-					closed, err := closeDealStages(ctx, st, d, closeDeals)
-					if err != nil {
-						return res, err
-					}
-					if closed {
-						res.Closed++
-					}
+				}
+				closed, err := applyClose(ctx, st, d, dry, closeDeals)
+				if err != nil {
+					return res, err
+				}
+				if closed {
+					res.Closed++
 				}
 				res.Deals++
 				matched = true
@@ -248,6 +248,25 @@ func closeIfAwaitingAct(ctx context.Context, st *storage.Store, d *storage.Deal)
 		return false, err
 	}
 	return true, nil
+}
+
+// applyClose — закрывает сделку; в dry-режиме только считает, что изменилось бы.
+func applyClose(ctx context.Context, st *storage.Store, d *storage.Deal, dry, full bool) (bool, error) {
+	if dry {
+		return wouldClose(d, full), nil
+	}
+	return closeDealStages(ctx, st, d, full)
+}
+
+// wouldClose — изменится ли сделка при закрытии.
+func wouldClose(d *storage.Deal, full bool) bool {
+	if d.DealDateISO == "" {
+		return false
+	}
+	if full {
+		return d.PaidAt == "" || d.USDTAt == "" || d.ActAt == ""
+	}
+	return d.ActAt == "" && d.PaidAt != "" && d.USDTAt != ""
 }
 
 // closeDealStages — проставляет недостающие этапы сделки: оплата получена,

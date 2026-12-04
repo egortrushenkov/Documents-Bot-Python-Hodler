@@ -2,8 +2,11 @@ package bot
 
 import (
 	"fmt"
+	"os"
 	"strings"
+	"time"
 
+	"hodler-doc-bot/internal/report"
 	"hodler-doc-bot/internal/storage"
 	"hodler-doc-bot/internal/util"
 )
@@ -38,8 +41,48 @@ func (a *App) showReferrers(c *Ctx, prefix string) {
 	if len(refs) > 0 {
 		lines = append(lines, fmt.Sprintf("<b>Всего к выплате рефералам: %s USDT</b>", util.RU(total, 2)))
 	}
+	rows = append(rows, row(btn("📥 Таблица по рефералам (XLSX)", "ref:table")))
 	rows = append(rows, row(btn("➕ Добавить реферала", "ref:add")), row(btn("🏠 Главное меню", "menu:main")))
 	c.Reply(strings.Join(lines, "\n"), ikb(rows...))
+}
+
+// sendReferralTable — подробная таблица: сводка по рефералам, по компаниям, по сделкам.
+func (a *App) sendReferralTable(c *Ctx) {
+	refs, err := a.st.Referrers(c)
+	if err != nil {
+		c.fail(err)
+		return
+	}
+	companies, err := a.st.Companies(c)
+	if err != nil {
+		c.fail(err)
+		return
+	}
+	deals, err := a.st.RecentDeals(c, 10000, 0)
+	if err != nil {
+		c.fail(err)
+		return
+	}
+	if err := os.MkdirAll(a.cfg.OutputDir, 0o755); err != nil {
+		c.fail(err)
+		return
+	}
+	f, err := os.CreateTemp(a.cfg.OutputDir, "referrals_*.xlsx")
+	if err != nil {
+		c.fail(err)
+		return
+	}
+	path := f.Name()
+	f.Close()
+	defer os.Remove(path)
+	if err := report.BuildReferralReport(path, refs, companies, deals); err != nil {
+		c.fail(err)
+		return
+	}
+	name := "Рефералы_" + time.Now().Format("2006-01-02") + ".xlsx"
+	if _, err := c.SendFile(path, name, "👥 Таблица по рефералам: сводка, по компаниям, по сделкам", false); err != nil {
+		c.fail(err)
+	}
 }
 
 func (a *App) referrerCallback(c *Ctx, head, rest string) {
@@ -70,6 +113,9 @@ func (a *App) referrerCallback(c *Ctx, head, rest string) {
 	case "menu":
 		c.s.Clear()
 		a.showReferrers(c, "")
+	case "table":
+		c.Answer("⏳ Готовлю таблицу...", false)
+		a.sendReferralTable(c)
 	case "add":
 		c.s.Clear()
 		c.s.State = stRefName

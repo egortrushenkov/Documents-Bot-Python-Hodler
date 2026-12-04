@@ -85,18 +85,33 @@ func (a *App) generateReport(c *Ctx, rate float64) {
 		return
 	}
 	var reportable []*storage.Deal
-	nSell := 0
 	for _, d := range deals {
 		if (d.ActType == "sell" || d.ActType == "buy") && d.Completed() { // в ФН — только завершённые (с актом)
 			reportable = append(reportable, d)
-			if d.ActType == "sell" {
-				nSell++
-			}
 		}
 	}
+	buybacks, err := a.st.BuybacksForReportMonth(c, month)
+	if err != nil {
+		c.fail(err)
+		return
+	}
+	companies, err := a.st.Companies(c)
+	if err != nil {
+		c.fail(err)
+		return
+	}
+	settings, err := a.st.Settings(c)
+	if err != nil {
+		c.fail(err)
+		return
+	}
+	flat := rate
+	if flat == 0 {
+		flat = util.ToFloat(settings["kgs_rate"])
+	}
 	label := report.MonthLabel(month)
-	if len(reportable) == 0 {
-		c.SendPlain(fmt.Sprintf("За %s нет завершённых сделок (с актом) — в отчёт ФН входят только они.", label),
+	if len(reportable) == 0 && len(buybacks) == 0 {
+		c.SendPlain(fmt.Sprintf("За %s нет завершённых сделок и откупок — отчёт ФН пуст.", label),
 			backToMainKB())
 		return
 	}
@@ -112,18 +127,42 @@ func (a *App) generateReport(c *Ctx, rate float64) {
 	path := f.Name()
 	f.Close()
 	defer os.Remove(path)
-	if err := report.BuildFNReport(path, reportable, rate); err != nil {
+	opts := &report.FNOptions{
+		Month:     month,
+		Deals:     reportable,
+		Buybacks:  buybacks,
+		Companies: companies,
+		Settings:  settings,
+		FlatRate:  flat,
+	}
+	if err := report.BuildFNReportEtalon(path, opts); err != nil {
 		c.fail(err)
 		return
 	}
-	caption := fmt.Sprintf("📊 Отчёт ФН за %s\nПродажа: %d сделок · Покупка: %d сделок", label, nSell, len(reportable)-nSell)
-	if rate != 0 {
-		caption += "\nКурс RUB→KGS: " + util.PyFloat(rate)
-	} else {
-		caption += "\nБез пересчёта в сомы"
+	nSell, nBuy := 0, 0
+	for _, d := range reportable {
+		if d.ActType == "sell" {
+			nSell++
+		} else {
+			nBuy++
+		}
 	}
+	caption := fmt.Sprintf("📊 Отчёт ФН за %s (эталонный, 12 листов)\n"+
+		"Продажи клиентам: %d · Покупки у клиентов: %d · Откупки: %d",
+		label, nSell, nBuy, len(buybacks))
 	name := "ФН_" + strings.ReplaceAll(label, " ", "_") + ".xlsx"
-	if _, err := c.SendFile(path, filepath.Base(name), caption, false); err != nil {
+	if _, err := c.SendFile(path, filepath.Base(name), caption+"\n📄 XLSX", false); err != nil {
+		c.fail(err)
+		return
+	}
+	pdfPath, err := a.pdf.Convert(c, path)
+	if err != nil {
+		c.SendPlain("⚠️ PDF не создан: "+err.Error(), nil)
+		return
+	}
+	defer os.Remove(pdfPath)
+	if _, err := c.SendFile(pdfPath, strings.TrimSuffix(filepath.Base(name), ".xlsx")+".pdf",
+		caption+"\n📑 PDF", false); err != nil {
 		c.fail(err)
 	}
 }

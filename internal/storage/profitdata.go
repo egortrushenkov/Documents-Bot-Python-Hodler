@@ -136,12 +136,15 @@ func (s *Store) CompanyReferral(ctx context.Context, c *Company) (string, float6
 // ─── Поставщики ───────────────────────────────────────────────────────────────
 
 type Supplier struct {
-	ID   int64
-	Name string
+	ID       int64
+	Name     string
+	INN      string
+	Wallet   string
+	Resident string
 }
 
 func (s *Store) Suppliers(ctx context.Context) ([]Supplier, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT id, name FROM suppliers ORDER BY name")
+	rows, err := s.db.QueryContext(ctx, "SELECT id, name, inn, wallet, resident FROM suppliers ORDER BY name")
 	if err != nil {
 		return nil, err
 	}
@@ -149,14 +152,33 @@ func (s *Store) Suppliers(ctx context.Context) ([]Supplier, error) {
 	var out []Supplier
 	for rows.Next() {
 		var sp Supplier
-		var name Str
-		if err := rows.Scan(&sp.ID, &name); err != nil {
+		var name, inn, wallet, resident Str
+		if err := rows.Scan(&sp.ID, &name, &inn, &wallet, &resident); err != nil {
 			return nil, err
 		}
-		sp.Name = string(name)
+		sp.Name, sp.INN, sp.Wallet, sp.Resident = string(name), string(inn), string(wallet), string(resident)
 		out = append(out, sp)
 	}
 	return out, rows.Err()
+}
+
+// UpsertSupplier — создаёт поставщика или дополняет его ИНН/кошелёк/резидентство.
+func (s *Store) UpsertSupplier(ctx context.Context, name, inn, wallet, resident string) (int64, error) {
+	name = strings.TrimSpace(name)
+	if _, err := s.db.ExecContext(ctx, "INSERT OR IGNORE INTO suppliers (name) VALUES (?)", name); err != nil {
+		return 0, err
+	}
+	if inn != "" || wallet != "" || resident != "" {
+		if _, err := s.db.ExecContext(ctx,
+			`UPDATE suppliers SET inn=COALESCE(NULLIF(?,''),inn), wallet=COALESCE(NULLIF(?,''),wallet),
+			 resident=COALESCE(NULLIF(?,''),resident) WHERE name=?`,
+			strings.TrimSpace(inn), strings.TrimSpace(wallet), strings.TrimSpace(resident), name); err != nil {
+			return 0, err
+		}
+	}
+	var id int64
+	err := s.db.QueryRowContext(ctx, "SELECT id FROM suppliers WHERE name=?", name).Scan(&id)
+	return id, err
 }
 
 // EnsureSupplier возвращает id поставщика, создавая его при необходимости.
@@ -234,10 +256,15 @@ type Buyback struct {
 	Status       string
 	CreatedBy    string
 	Note         string
+	UsdtAmount   float64 // фактически куплено USDT (0 — считается как руб/курс)
+	TXHash       string  // хэш входящей транзакции (поступление USDT от поставщика)
 }
 
 // USDT — сколько USDT куплено.
 func (b *Buyback) USDT() float64 {
+	if b.UsdtAmount > 0 {
+		return b.UsdtAmount
+	}
 	if b.Rate <= 0 {
 		return 0
 	}
@@ -250,18 +277,19 @@ func (b *Buyback) FeeRub() float64 { return b.RubAmount * b.FeePercent / 100 }
 func (b *Buyback) Cancelled() bool { return b.Status == "cancelled" }
 
 const buybackCols = `id, buy_date, buy_date_iso, supplier_id, supplier_name, rub_amount, rate,
-	fee_percent, status, created_by, note`
+	fee_percent, status, created_by, note, usdt_amount, tx_hash`
 
 func scanBuyback(sc interface{ Scan(...any) error }) (*Buyback, error) {
 	var b Buyback
-	var date, iso, sup, status, by, note Str
-	var rub, rate, fee Float
-	if err := sc.Scan(&b.ID, &date, &iso, &b.SupplierID, &sup, &rub, &rate, &fee, &status, &by, &note); err != nil {
+	var date, iso, sup, status, by, note, hash Str
+	var rub, rate, fee, usdt Float
+	if err := sc.Scan(&b.ID, &date, &iso, &b.SupplierID, &sup, &rub, &rate, &fee, &status, &by, &note, &usdt, &hash); err != nil {
 		return nil, err
 	}
 	b.BuyDate, b.BuyDateISO, b.SupplierName = string(date), string(iso), string(sup)
 	b.RubAmount, b.Rate, b.FeePercent = float64(rub), float64(rate), float64(fee)
 	b.Status, b.CreatedBy, b.Note = string(status), string(by), string(note)
+	b.UsdtAmount, b.TXHash = float64(usdt), string(hash)
 	if b.Status == "" {
 		b.Status = "active"
 	}
@@ -275,9 +303,10 @@ func (s *Store) AddBuyback(ctx context.Context, b *Buyback, dealIDs []int64) (in
 	}
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx, `INSERT INTO buybacks
-		(buy_date, buy_date_iso, supplier_id, supplier_name, rub_amount, rate, fee_percent, status, created_by, note)
-		VALUES (?,?,?,?,?,?,?,'active',?,?)`,
-		b.BuyDate, b.BuyDateISO, b.SupplierID, b.SupplierName, b.RubAmount, b.Rate, b.FeePercent, b.CreatedBy, b.Note)
+		(buy_date, buy_date_iso, supplier_id, supplier_name, rub_amount, rate, fee_percent, status, created_by, note, usdt_amount, tx_hash)
+		VALUES (?,?,?,?,?,?,?,'active',?,?,?,?)`,
+		b.BuyDate, b.BuyDateISO, b.SupplierID, b.SupplierName, b.RubAmount, b.Rate, b.FeePercent,
+		b.CreatedBy, b.Note, b.UsdtAmount, b.TXHash)
 	if err != nil {
 		return 0, err
 	}
@@ -326,6 +355,93 @@ func (s *Store) queryBuybacks(ctx context.Context, where string, args ...any) ([
 		out = append(out, b)
 	}
 	return out, rows.Err()
+}
+
+// SupplierColumns — редактируемые поля поставщика.
+var SupplierColumns = map[string]bool{"name": true, "inn": true, "wallet": true, "resident": true}
+
+// UpdateSupplierField — правка названия/ИНН/кошелька/резидентства.
+// Название сразу обновляется и в откупках (снимок), ИНН берётся из
+// справочника при формировании отчёта, поэтому меняется везде.
+func (s *Store) UpdateSupplierField(ctx context.Context, id int64, field, value string) error {
+	if !SupplierColumns[field] {
+		return sql.ErrNoRows
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "UPDATE suppliers SET "+field+"=? WHERE id=?", strings.TrimSpace(value), id); err != nil {
+		return err
+	}
+	if field == "name" {
+		if _, err := tx.ExecContext(ctx, "UPDATE buybacks SET supplier_name=? WHERE supplier_id=?", strings.TrimSpace(value), id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// FindBuyback — откупка по дате/поставщику/сумме (для защиты от дублей при импорте).
+// Возвращает 0, если не найдена.
+func (s *Store) FindBuyback(ctx context.Context, iso, supplierName string, rub float64) (int64, error) {
+	var id int64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id FROM buybacks WHERE buy_date_iso=? AND supplier_name=? AND ABS(rub_amount-?)<0.01`,
+		iso, supplierName, rub).Scan(&id)
+	if err == sql.ErrNoRows {
+		return 0, nil
+	}
+	return id, err
+}
+
+// BuybackReportRow — откупка с реквизитами поставщика из единого справочника
+// (название/ИНН/кошелёк меняются в карточке поставщика и сразу попадают в отчёт).
+type BuybackReportRow struct {
+	Buyback
+	SupplierINN      string
+	SupplierWallet   string
+	SupplierResident string
+}
+
+// BuybacksForReportMonth — активные откупки месяца с реквизитами поставщиков.
+func (s *Store) BuybacksForReportMonth(ctx context.Context, month string) ([]*BuybackReportRow, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT b.id, b.buy_date, b.buy_date_iso, b.supplier_id, b.supplier_name,
+		b.rub_amount, b.rate, b.fee_percent, b.status, b.created_by, b.note, b.usdt_amount, b.tx_hash,
+		COALESCE(s.inn,''), COALESCE(s.wallet,''), COALESCE(s.resident,'')
+		FROM buybacks b LEFT JOIN suppliers s ON s.id=b.supplier_id
+		WHERE substr(b.buy_date_iso,1,7)=? AND b.status='active' ORDER BY b.buy_date_iso, b.id`, month)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*BuybackReportRow
+	for rows.Next() {
+		var r BuybackReportRow
+		var date, iso, sup, status, by, note, hash, inn, wallet, resident Str
+		var rub, rate, fee, usdt Float
+		if err := rows.Scan(&r.ID, &date, &iso, &r.SupplierID, &sup, &rub, &rate, &fee,
+			&status, &by, &note, &usdt, &hash, &inn, &wallet, &resident); err != nil {
+			return nil, err
+		}
+		r.BuyDate, r.BuyDateISO, r.SupplierName = string(date), string(iso), string(sup)
+		r.RubAmount, r.Rate, r.FeePercent = float64(rub), float64(rate), float64(fee)
+		r.Status, r.CreatedBy, r.Note = string(status), string(by), string(note)
+		r.UsdtAmount, r.TXHash = float64(usdt), string(hash)
+		r.SupplierINN, r.SupplierWallet, r.SupplierResident = string(inn), string(wallet), string(resident)
+		if r.Status == "" {
+			r.Status = "active"
+		}
+		out = append(out, &r)
+	}
+	return out, rows.Err()
+}
+
+// SetBuybackHash — хэш входящей транзакции откупки ("" — очистить).
+func (s *Store) SetBuybackHash(ctx context.Context, id int64, hash string) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE buybacks SET tx_hash=? WHERE id=?", hash, id)
+	return err
 }
 
 // BuybackColumns — редактируемые поля откупки.

@@ -24,8 +24,12 @@ import (
 	"hodler-doc-bot/internal/bot"
 	"hodler-doc-bot/internal/cleanup"
 	"hodler-doc-bot/internal/config"
+	"hodler-doc-bot/internal/importer"
+	"hodler-doc-bot/internal/pdf"
+	"hodler-doc-bot/internal/report"
 	"hodler-doc-bot/internal/storage"
 	"hodler-doc-bot/internal/transfer"
+	"hodler-doc-bot/internal/util"
 )
 
 func main() {
@@ -91,9 +95,15 @@ func run() error {
 		return runExport(ctx, cfg, st, os.Args[2:])
 	case "purge-deals":
 		return runPurge(ctx, cfg, st, os.Args[2:])
+	case "import-buybacks":
+		return runImportBuybacks(ctx, cfg, st, os.Args[2:])
+	case "import-hashes":
+		return runImportHashes(ctx, cfg, st, os.Args[2:])
+	case "report-fn":
+		return runReportFN(ctx, cfg, st, os.Args[2:])
 	case "", "run":
 	default:
-		return fmt.Errorf("неизвестная команда %q (run | migrate [-status] | backup <файл> | export | import | purge-deals)", cmd)
+		return fmt.Errorf("неизвестная команда %q (run | migrate [-status] | backup <файл> | export | import | purge-deals | import-buybacks | import-hashes | report-fn)", cmd)
 	}
 
 	if cfg.BotToken == "" {
@@ -235,6 +245,124 @@ func runPurge(ctx context.Context, cfg *config.Config, st *storage.Store, args [
 			return err
 		}
 		fmt.Printf("Остатки сброшены: удалено записей — %d. Задайте начальный остаток в боте: 💰 Остатки → 📥 Начальный остаток.\n", n)
+	}
+	return nil
+}
+
+// ─── Импорт откупок из CSV ────────────────────────────────────────────────────
+
+// runImportBuybacks — заводит откупки из CSV (Дата;Поставщик;ИНН;USDT;RUB;Курс;Хэш;Заметка).
+// Поставщики создаются в справочнике (с ИНН), дубли по дата+поставщик+сумма пропускаются.
+func runImportBuybacks(ctx context.Context, cfg *config.Config, st *storage.Store, args []string) error {
+	fs := flag.NewFlagSet("import-buybacks", flag.ExitOnError)
+	dry := fs.Bool("dry-run", false, "только показать, что будет добавлено")
+	_ = fs.Parse(args)
+	if fs.Arg(0) == "" {
+		return fmt.Errorf("укажите CSV: hodler-bot import-buybacks откупки.csv")
+	}
+	if _, err := st.Migrate(ctx, cfg.BackupBeforeMigrate); err != nil {
+		return err
+	}
+	res, err := importer.ImportBuybacks(ctx, st, fs.Arg(0), *dry)
+	if err != nil {
+		return err
+	}
+	if *dry {
+		fmt.Printf("DRY-RUN: будет добавлено откупок — %d, уже есть — %d\n", res.Added, res.Skipped)
+	} else {
+		fmt.Printf("Добавлено откупок — %d, уже было — %d (поставщиков с ИНН: %d)\n",
+			res.Added, res.Skipped, res.SuppliersWithINN)
+	}
+	return nil
+}
+
+// ─── Массовая простановка хэшей из CSV ───────────────────────────────────────
+
+// runImportHashes — проставляет хэши в сделки и откупки по CSV.
+// CSV: Дата;Тип;Контрагент;Заявка;USDT;RUB;Курс;Хэш (TxID);Источник хэша
+func runImportHashes(ctx context.Context, cfg *config.Config, st *storage.Store, args []string) error {
+	fs := flag.NewFlagSet("import-hashes", flag.ExitOnError)
+	dry := fs.Bool("dry-run", false, "только показать, что будет обновлено")
+	_ = fs.Parse(args)
+	if fs.Arg(0) == "" {
+		return fmt.Errorf("укажите CSV: hodler-bot import-hashes хэши.csv")
+	}
+	if _, err := st.Migrate(ctx, cfg.BackupBeforeMigrate); err != nil {
+		return err
+	}
+	res, err := importer.ImportHashes(ctx, st, fs.Arg(0), *dry)
+	if err != nil {
+		return err
+	}
+	if *dry {
+		fmt.Printf("DRY-RUN: сделок — %d, откупок — %d, не найдено — %d\n", res.Deals, res.Buybacks, res.NotFound)
+	} else {
+		fmt.Printf("Хэши проставлены: сделок — %d, откупок — %d, не найдено — %d\n",
+			res.Deals, res.Buybacks, res.NotFound)
+	}
+	return nil
+}
+
+// ─── Отчёт ФН из командной строки ────────────────────────────────────────────
+
+// runReportFN — собирает эталонный отчёт ФН (12 листов) за месяц,
+// с -pdf дополнительно конвертирует в PDF через LibreOffice.
+func runReportFN(ctx context.Context, cfg *config.Config, st *storage.Store, args []string) error {
+	fs := flag.NewFlagSet("report-fn", flag.ExitOnError)
+	month := fs.String("month", time.Now().Format("2006-01"), "месяц YYYY-MM")
+	out := fs.String("out", cfg.OutputDir, "каталог для файлов")
+	doPDF := fs.Bool("pdf", false, "ещё и PDF (LibreOffice)")
+	_ = fs.Parse(args)
+	if fs.Arg(0) != "" {
+		*month = fs.Arg(0)
+	}
+	if _, err := time.Parse("2006-01", *month); err != nil {
+		return fmt.Errorf("месяц в формате YYYY-MM, например 2026-11")
+	}
+	if _, err := st.Migrate(ctx, cfg.BackupBeforeMigrate); err != nil {
+		return err
+	}
+	deals, err := st.DealsForMonth(ctx, *month)
+	if err != nil {
+		return err
+	}
+	var reportable []*storage.Deal
+	for _, d := range deals {
+		if (d.ActType == "sell" || d.ActType == "buy") && d.Completed() {
+			reportable = append(reportable, d)
+		}
+	}
+	buybacks, err := st.BuybacksForReportMonth(ctx, *month)
+	if err != nil {
+		return err
+	}
+	companies, err := st.Companies(ctx)
+	if err != nil {
+		return err
+	}
+	settings, err := st.Settings(ctx)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(*out, 0o755); err != nil {
+		return err
+	}
+	path := filepath.Join(*out, "ФН_"+*month+".xlsx")
+	opts := &report.FNOptions{
+		Month: *month, Deals: reportable, Buybacks: buybacks, Companies: companies,
+		Settings: settings, FlatRate: util.ToFloat(settings["kgs_rate"]),
+	}
+	if err := report.BuildFNReportEtalon(path, opts); err != nil {
+		return err
+	}
+	fmt.Printf("XLSX: %s (сделок: %d, откупок: %d)\n", path, len(reportable), len(buybacks))
+	if *doPDF {
+		conv := pdf.New(cfg.LibreOfficePath, 1)
+		pdfPath, err := conv.Convert(ctx, path)
+		if err != nil {
+			return fmt.Errorf("PDF: %w", err)
+		}
+		fmt.Printf("PDF:  %s\n", pdfPath)
 	}
 	return nil
 }

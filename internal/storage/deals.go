@@ -301,6 +301,25 @@ func (s *Store) DealsForMonth(ctx context.Context, month string) ([]*Deal, error
 	return s.queryDeals(ctx, "WHERE substr(d.deal_date_iso,1,7)=? AND d.status='active' ORDER BY d.deal_date_iso, d.id", month)
 }
 
+// SetDealFirstTxHash проставляет хэш первой транзакции сделки (массовое
+// заполнение из CSV). Пустой hash — очищает. Транзакции остаются в JSON.
+func (s *Store) SetDealFirstTxHash(ctx context.Context, id int64, hash string) error {
+	var raw Str
+	if err := s.db.QueryRowContext(ctx, "SELECT transactions FROM deals WHERE id=?", id).Scan(&raw); err != nil {
+		return err
+	}
+	txs := ParseTxs(string(raw))
+	if len(txs) == 0 {
+		return nil
+	}
+	txs[0].TxHash = hash
+	b, err := json.Marshal(txs)
+	if err != nil {
+		return err
+	}
+	return s.setDealCols(ctx, id, "transactions=?", string(b))
+}
+
 // DealsForDate — активные сделки за день (dateISO = YYYY-MM-DD).
 func (s *Store) DealsForDate(ctx context.Context, dateISO string) ([]*Deal, error) {
 	return s.queryDeals(ctx, "WHERE d.deal_date_iso=? AND d.status='active' ORDER BY d.id", dateISO)

@@ -9,8 +9,11 @@ import (
 )
 
 const (
-	stSupName   = "sup:name"
-	stSupRename = "sup:rename"
+	stSupName     = "sup:name"
+	stSupRename   = "sup:rename"
+	stSupINN      = "sup:inn"
+	stSupWallet   = "sup:wallet"
+	stSupResident = "sup:resident"
 )
 
 func (a *App) showSuppliers(c *Ctx, prefix string) {
@@ -62,6 +65,19 @@ func (a *App) showSupplier(c *Ctx, id int64, prefix string) {
 	banks, _ := a.st.BankAccounts(c, storage.OwnerSupplier, id)
 	wallets, _ := a.st.Wallets(c, storage.OwnerSupplier, id)
 	lines := []string{prefix + "🏭 <b>" + escape(sp.Name) + "</b>", ""}
+	inn := sp.INN
+	if inn == "" {
+		inn = "— (впишите, попадёт в отчёт ФН)"
+	}
+	res := sp.Resident
+	if res == "" {
+		res = "Нерезидент"
+	}
+	lines = append(lines, "ИНН: "+escape(inn), "Резидентство: "+escape(res))
+	if sp.Wallet != "" {
+		lines = append(lines, "Кошелёк: <code>"+escape(sp.Wallet)+"</code>")
+	}
+	lines = append(lines, "")
 	if len(bbs) == 0 {
 		lines = append(lines, "<i>Откупок у поставщика пока нет.</i>")
 	} else {
@@ -86,8 +102,10 @@ func (a *App) showSupplier(c *Ctx, id int64, prefix string) {
 	sid := fmt.Sprint(id)
 	c.Reply(strings.Join(lines, "\n"), ikb(
 		row(btn("➕ Откупка у этого поставщика", "sup:bb:"+sid)),
+		row(btn("✏️ Название", "sup:ren:"+sid), btn("✏️ ИНН", "sup:inn:"+sid)),
+		row(btn("✏️ Кошелёк", "sup:wallet:"+sid), btn("✏️ Резидентство", "sup:resident:"+sid)),
 		row(btn(fmt.Sprintf("🏦 Реквизиты (%d)", len(banks)), "acc:list:s"+sid), btn(fmt.Sprintf("₿ Кошельки (%d)", len(wallets)), "wal:list:s"+sid)),
-		row(btn("✏️ Переименовать", "sup:ren:"+sid), btn("🗑 Удалить", "sup:del:"+sid)),
+		row(btn("🗑 Удалить", "sup:del:"+sid)),
 		row(btn("◀️ К поставщикам", "sup:menu")),
 	))
 }
@@ -117,6 +135,44 @@ func (a *App) suppliersCallback(c *Ctx, rest string) {
 		c.s.State = stSupRename
 		c.s.Data["sup_id"] = arg(1)
 		c.EditPlain("Новое название (обновится и во всех откупках этого поставщика):", nil)
+	case "inn":
+		c.s.Clear()
+		c.s.State = stSupINN
+		c.s.Data["sup_id"] = arg(1)
+		sp := a.supplierByID(c, id)
+		cur := ""
+		if sp != nil {
+			cur = sp.INN
+		}
+		c.EditPlain("ИНН поставщика (попадёт в отчёт ФН и в карточку; пустое — очистить):\n"+cur, nil)
+	case "wallet":
+		c.s.Clear()
+		c.s.State = stSupWallet
+		c.s.Data["sup_id"] = arg(1)
+		sp := a.supplierByID(c, id)
+		cur := ""
+		if sp != nil {
+			cur = sp.Wallet
+		}
+		c.EditPlain("Кошелёк поставщика (адрес поступлений USDT; пустое — очистить):\n"+cur, nil)
+	case "resident":
+		c.s.Clear()
+		c.s.State = stSupResident
+		c.s.Data["sup_id"] = arg(1)
+		c.Edit("Резидентство поставщика: Резидент / Нерезидент", ikb(
+			row(btn("🇰🇬 Резидент", "sup:resid:Резидент:"+arg(1)), btn("🌍 Нерезидент", "sup:resid:Нерезидент:"+arg(1)))))
+	case "resid":
+		flag := arg(1)
+		rid := mustID(arg(2))
+		if flag != "Резидент" {
+			flag = "Нерезидент"
+		}
+		if err := a.st.UpdateSupplierField(c, rid, "resident", flag); err != nil {
+			c.fail(err)
+			return
+		}
+		c.s.Clear()
+		a.showSupplier(c, rid, "✅ Сохранено\n\n")
 	case "del":
 		c.EditPlain("Удалить поставщика? Откупки останутся с его названием, реквизиты и кошельки поставщика удалятся.",
 			ikb(row(btn("✅ Удалить", "sup:delyes:"+arg(1)), btn("❌ Нет", "sup:view:"+arg(1)))))
@@ -167,5 +223,21 @@ func (a *App) suppliersMessage(c *Ctx, text string) {
 		}
 		c.s.Clear()
 		a.showSupplier(c, id, "✅ Переименован\n\n")
+	case stSupINN:
+		id := mustID(c.s.Data["sup_id"])
+		if err := a.st.UpdateSupplierField(c, id, "inn", name); err != nil {
+			c.fail(err)
+			return
+		}
+		c.s.Clear()
+		a.showSupplier(c, id, "✅ ИНН сохранён\n\n")
+	case stSupWallet:
+		id := mustID(c.s.Data["sup_id"])
+		if err := a.st.UpdateSupplierField(c, id, "wallet", name); err != nil {
+			c.fail(err)
+			return
+		}
+		c.s.Clear()
+		a.showSupplier(c, id, "✅ Кошелёк сохранён\n\n")
 	}
 }

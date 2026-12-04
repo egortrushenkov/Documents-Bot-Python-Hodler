@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -110,9 +111,11 @@ func run() error {
 		return runCloseDeals(ctx, cfg, st, os.Args[2:])
 	case "unclose-deals":
 		return runUncloseDeals(ctx, cfg, st, os.Args[2:])
+	case "deals-no-hash":
+		return runDealsNoHash(ctx, cfg, st, os.Args[2:])
 	case "", "run":
 	default:
-		return fmt.Errorf("неизвестная команда %q (run | migrate [-status] | backup <файл> | export | import | purge-deals | import-buybacks | import-deals | import-hashes | report-fn | rates-fetch | close-deals | unclose-deals)", cmd)
+		return fmt.Errorf("неизвестная команда %q (run | migrate [-status] | backup <файл> | export | import | purge-deals | import-buybacks | import-deals | import-hashes | report-fn | rates-fetch | close-deals | unclose-deals | deals-no-hash)", cmd)
 	}
 
 	if cfg.BotToken == "" {
@@ -570,5 +573,53 @@ func runUncloseDeals(ctx context.Context, cfg *config.Config, st *storage.Store,
 		return err
 	}
 	fmt.Printf("Открыто заново сделок: %d. Они снова в «В работе» на своём этапе.\n", n)
+	return nil
+}
+
+// ─── Сделки без хэшей ────────────────────────────────────────────────────────
+
+// runDealsNoHash — печатает сделки без хэша транзакции (CSV в stdout):
+// Номер;Дата;Клиент;Кошелёк клиента;USDT;RUB — чтобы найти переводы в блокчейне.
+func runDealsNoHash(ctx context.Context, cfg *config.Config, st *storage.Store, args []string) error {
+	fs := flag.NewFlagSet("deals-no-hash", flag.ExitOnError)
+	month := fs.String("month", "", "месяц YYYY-MM (пусто — все)")
+	_ = fs.Parse(args)
+	if *month != "" {
+		if _, err := time.Parse("2006-01", *month); err != nil {
+			return fmt.Errorf("месяц в формате YYYY-MM, например 2026-11")
+		}
+	}
+	if _, err := st.Migrate(ctx, cfg.BackupBeforeMigrate); err != nil {
+		return err
+	}
+	deals, err := st.DealsForMonth(ctx, *month)
+	if *month == "" {
+		deals, err = st.RecentDeals(ctx, 1000, 0)
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Println("Номер;Дата;Клиент;Кошелёк клиента;USDT;RUB")
+	n := 0
+	for _, d := range deals {
+		if d.Cancelled() || d.ActType != "sell" {
+			continue
+		}
+		txs := storage.ParseTxs(d.Transactions)
+		has := false
+		for _, t := range txs {
+			if strings.TrimSpace(t.TxHash) != "" && t.TxHash != "-" {
+				has = true
+				break
+			}
+		}
+		if has || len(txs) == 0 {
+			continue
+		}
+		n++
+		fmt.Printf("%s;%s;%s;%s;%s;%s\n", d.DealNumber, d.DealDate, d.ClientName, d.ClientWallet,
+			util.Num(d.VAAmount), util.Num(d.FiatAmount))
+	}
+	fmt.Printf("\nвсего без хэша: %d\n", n)
 	return nil
 }

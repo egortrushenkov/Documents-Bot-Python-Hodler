@@ -306,6 +306,12 @@ func runImportHashes(ctx context.Context, cfg *config.Config, st *storage.Store,
 		fmt.Printf("Хэши проставлены: сделок — %d, откупок — %d, не найдено — %d; закрыто «ждёт акта» — %d\n",
 			res.Deals, res.Buybacks, res.NotFound, res.Closed)
 	}
+	if len(res.Unmatched) > 0 {
+		fmt.Println("Не нашлось в базе (проверьте номера/даты/суммы):")
+		for _, line := range res.Unmatched {
+			fmt.Println("  " + line)
+		}
+	}
 	return nil
 }
 

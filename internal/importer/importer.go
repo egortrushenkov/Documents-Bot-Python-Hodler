@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/csv"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -85,6 +86,7 @@ func ImportBuybacks(ctx context.Context, st *storage.Store, path string, dry boo
 // ResultHashes — итоги импорта хэшей.
 type ResultHashes struct {
 	Deals, Buybacks, NotFound, Closed int
+	Unmatched                         []string // строки CSV, которым не нашлось сделки/откупки
 }
 
 // ImportHashes — массово проставляет хэши:
@@ -177,6 +179,10 @@ func ImportHashes(ctx context.Context, st *storage.Store, path string, dry bool)
 		}
 		if !matched {
 			res.NotFound++
+			if len(res.Unmatched) < 40 {
+				res.Unmatched = append(res.Unmatched,
+					fmt.Sprintf("%s · %s · %s ₽ · %s", iso, rec[1], rec[5], rec[2]))
+			}
 		}
 	}
 	return res, nil

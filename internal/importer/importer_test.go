@@ -81,6 +81,53 @@ func TestImportBuybacksRealCSV(t *testing.T) {
 	}
 }
 
+func TestCloseAwaitingAct(t *testing.T) {
+	ctx := context.Background()
+	st := testStore(t)
+	cid, _ := st.AddCompany(ctx, map[string]string{"full_name": "ОсОО «Тест»", "short_name": "Тест", "inn": "1234567890"})
+	mk := func(number string, paid, usdt, act string) int64 {
+		d := &storage.Deal{
+			ActType: "sell", DealNumber: number, DealDate: "09.11.2026", DealDateISO: "2026-11-09",
+			ExecutionDate: "09.11.2026", CompanyID: sql.NullInt64{Int64: cid, Valid: true},
+			ClientName: "ОсОО «Тест»", ClientINN: "1234567890", ClientResident: "Резидент",
+			VAType: "USDT", VAAmount: 1000, FiatAmount: 82000, FiatCurrency: "RUB",
+			ExchangeRate: "82,00", Status: "active", Version: 1, PaidAt: paid, USDTAt: usdt, ActAt: act,
+			Transactions: `[{"va_amount":"1000","tx_hash":"abc"}]`,
+		}
+		id, err := st.AddDeal(ctx, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	awaiting := mk("901", "2026-11-09", "2026-11-09", "")  // ждёт акта — закроется
+	mk("902", "2026-11-09", "2026-11-09", "2026-11-09")    // уже закрыта
+	mk("903", "2026-11-09", "", "")                        // нет USDT — не трогаем
+
+	deals, err := st.DealsAwaitingAct(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(deals) != 1 || deals[0].ID != awaiting {
+		t.Fatalf("ожидалась 1 сделка «ждёт акта», получили %d", len(deals))
+	}
+	n, err := st.CloseDealsAwaitingAct(ctx, "")
+	if err != nil || n != 1 {
+		t.Fatalf("закрыто %d, err=%v", n, err)
+	}
+	d, _ := st.Deal(ctx, awaiting)
+	if d.ActAt != "2026-11-09" {
+		t.Fatalf("act_at = %q", d.ActAt)
+	}
+	if d.Completed() != true {
+		t.Fatal("сделка не считается завершённой")
+	}
+	deals, _ = st.DealsAwaitingAct(ctx, "")
+	if len(deals) != 0 {
+		t.Fatalf("остались «ждёт акта»: %d", len(deals))
+	}
+}
+
 func TestImportHashesRealCSV(t *testing.T) {
 	ctx := context.Background()
 	st := testStore(t)

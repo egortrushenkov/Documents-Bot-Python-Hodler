@@ -104,6 +104,8 @@ func run() error {
 		return runReportFN(ctx, cfg, st, os.Args[2:])
 	case "rates-fetch":
 		return runRatesFetch(ctx, cfg, st, os.Args[2:])
+	case "close-deals":
+		return runCloseDeals(ctx, cfg, st, os.Args[2:])
 	case "", "run":
 	default:
 		return fmt.Errorf("неизвестная команда %q (run | migrate [-status] | backup <файл> | export | import | purge-deals | import-buybacks | import-hashes | report-fn | rates-fetch)", cmd)
@@ -298,10 +300,11 @@ func runImportHashes(ctx context.Context, cfg *config.Config, st *storage.Store,
 		return err
 	}
 	if *dry {
-		fmt.Printf("DRY-RUN: сделок — %d, откупок — %d, не найдено — %d\n", res.Deals, res.Buybacks, res.NotFound)
+		fmt.Printf("DRY-RUN: сделок — %d, откупок — %d, не найдено — %d, закроется «ждёт акта» — %d\n",
+			res.Deals, res.Buybacks, res.NotFound, res.Closed)
 	} else {
-		fmt.Printf("Хэши проставлены: сделок — %d, откупок — %d, не найдено — %d\n",
-			res.Deals, res.Buybacks, res.NotFound)
+		fmt.Printf("Хэши проставлены: сделок — %d, откупок — %d, не найдено — %d; закрыто «ждёт акта» — %d\n",
+			res.Deals, res.Buybacks, res.NotFound, res.Closed)
 	}
 	return nil
 }
@@ -400,4 +403,63 @@ func runRatesFetch(ctx context.Context, cfg *config.Config, st *storage.Store, a
 	fmt.Printf("Курсы за %s: RUB — %d дн., USD — %d дн. (источник: %s)\n",
 		month, len(res.Rub), len(res.Usd), res.Source)
 	return nil
+}
+
+// ─── Закрытие сделок «ждёт акта» ────────────────────────────────────────────
+
+// runCloseDeals — закрывает сделки, у которых оплата и USDT проставлены,
+// а акта нет: ставит дату акта = дате сделки (сделка уходит из «В работе»
+// и попадает в отчёт ФН). -month ограничивает месяцем, -dry-run — показать.
+func runCloseDeals(ctx context.Context, cfg *config.Config, st *storage.Store, args []string) error {
+	fs := flag.NewFlagSet("close-deals", flag.ExitOnError)
+	month := fs.String("month", "", "месяц YYYY-MM (пусто — все месяцы)")
+	dry := fs.Bool("dry-run", false, "только показать, что будет закрыто")
+	yes := fs.Bool("yes", false, "подтвердить закрытие")
+	_ = fs.Parse(args)
+	if *month != "" {
+		if _, err := time.Parse("2006-01", *month); err != nil {
+			return fmt.Errorf("месяц в формате YYYY-MM, например 2026-11")
+		}
+	}
+	if _, err := st.Migrate(ctx, cfg.BackupBeforeMigrate); err != nil {
+		return err
+	}
+	deals, err := importer.AwaitingActDeals(ctx, st, *month)
+	if err != nil {
+		return err
+	}
+	if len(deals) == 0 {
+		fmt.Println("Сделок «ждёт акта» нет — всё закрыто.")
+		return nil
+	}
+	fmt.Printf("Сделок «ждёт акта»: %d%s\n", len(deals), monthSuffix(*month))
+	for _, d := range deals {
+		fmt.Printf("  №%s · %s · %s · %s\n", d.DealNumber, d.DealDate, d.ClientName, util.RUAmount(d.FiatAmount)+" ₽")
+	}
+	if *dry {
+		fmt.Printf("DRY-RUN: закроется %d сделок (дата акта = дата сделки)\n", len(deals))
+		return nil
+	}
+	if !*yes {
+		fmt.Println("Чтобы закрыть, повторите с флагом -yes (перед изменением будет резервная копия БД).")
+		return nil
+	}
+	backup := fmt.Sprintf("%s.before-close-%s", cfg.DBPath, time.Now().Format("20060102-150405"))
+	if err := st.BackupTo(ctx, backup); err != nil {
+		return fmt.Errorf("резервная копия: %w", err)
+	}
+	fmt.Println("Резервная копия:", backup)
+	n, err := importer.CloseAwaitingAct(ctx, st, *month, false)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Закрыто сделок: %d. Они уходят из «В работе» и попадают в отчёт ФН.\n", n)
+	return nil
+}
+
+func monthSuffix(month string) string {
+	if month == "" {
+		return ""
+	}
+	return " за " + month
 }

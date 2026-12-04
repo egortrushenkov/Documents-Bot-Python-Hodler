@@ -152,6 +152,31 @@ func (a *App) dealsCallback(c *Ctx, head, rest string) {
 			c.s.Clear()
 			c.s.State = stDealsPeriodFrom
 			c.EditPlain("📅 Сделки за период\n\nВведите начальную дату (ДД.ММ.ГГГГ):", nil)
+		case "closeacts":
+			deals, err := a.st.DealsAwaitingAct(c, "")
+			if err != nil {
+				c.fail(err)
+				return
+			}
+			if len(deals) == 0 {
+				c.Answer("Все сделки уже закрыты", true)
+				return
+			}
+			c.Edit(fmt.Sprintf("✅ <b>Закрыть «ждёт акта»</b>\n\n"+
+				"Таких сделок: <b>%d</b>. Проставлю дату акта = дате сделки — "+
+				"они уйдут из «В работе» и попадут в отчёт ФН.\n"+
+				"Прикреплённые подписанные документы не затрагиваются.", len(deals)),
+				ikb(row(btn("✅ Закрыть все", "deals:closeacts_yes"),
+					btn("❌ Отмена", "deals:menu"))))
+		case "closeacts_yes":
+			n, err := a.st.CloseDealsAwaitingAct(c, "")
+			if err != nil {
+				c.fail(err)
+				return
+			}
+			c.Edit(fmt.Sprintf("✅ Закрыто сделок: <b>%d</b>.\n\n"+
+				"Они больше не в «В работе» и попадут в отчёт ФН (проверьте отчёт за месяц).", n),
+				ikb(row(btn("🗂 К журналу", "deals:menu"))))
 		case "by_company":
 			cs, err := a.st.Companies(c)
 			if err != nil {

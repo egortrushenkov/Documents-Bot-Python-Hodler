@@ -301,6 +301,43 @@ func (s *Store) DealsForMonth(ctx context.Context, month string) ([]*Deal, error
 	return s.queryDeals(ctx, "WHERE substr(d.deal_date_iso,1,7)=? AND d.status='active' ORDER BY d.deal_date_iso, d.id", month)
 }
 
+// SetDealActDate — только дата акта: сделка считается завершённой,
+// прикреплённые файлы акта не трогаются.
+func (s *Store) SetDealActDate(ctx context.Context, id int64, dateISO string) error {
+	return s.setDealCols(ctx, id, "act_at=?", dateISO)
+}
+
+// DealsAwaitingAct — активные сделки, где оплата и USDT уже проставлены,
+// а акта нет («ждёт акта»). month пустой — все месяцы.
+func (s *Store) DealsAwaitingAct(ctx context.Context, month string) ([]*Deal, error) {
+	where := `WHERE d.status='active' AND COALESCE(d.act_at,'')=''
+		AND COALESCE(d.paid_at,'')<>'' AND COALESCE(d.usdt_at,'')<>''`
+	args := []any{}
+	if month != "" {
+		where += " AND substr(d.deal_date_iso,1,7)=?"
+		args = append(args, month)
+	}
+	return s.queryDeals(ctx, where+" ORDER BY d.deal_date_iso, d.id", args...)
+}
+
+// CloseDealsAwaitingAct — закрывает такие сделки: дата акта = дата сделки.
+// Возвращает число закрытых. month пустой — все месяцы.
+func (s *Store) CloseDealsAwaitingAct(ctx context.Context, month string) (int64, error) {
+	q := `UPDATE deals SET act_at=deal_date_iso, updated_at=?
+		WHERE status='active' AND COALESCE(act_at,'')='' AND deal_date_iso<>''
+		AND COALESCE(paid_at,'')<>'' AND COALESCE(usdt_at,'')<>''`
+	args := []any{nowStamp()}
+	if month != "" {
+		q += " AND substr(deal_date_iso,1,7)=?"
+		args = append(args, month)
+	}
+	res, err := s.db.ExecContext(ctx, q, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // SetDealFirstTxHash проставляет хэш первой транзакции сделки (массовое
 // заполнение из CSV). Пустой hash — очищает. Транзакции остаются в JSON.
 func (s *Store) SetDealFirstTxHash(ctx context.Context, id int64, hash string) error {

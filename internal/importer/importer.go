@@ -84,7 +84,7 @@ func ImportBuybacks(ctx context.Context, st *storage.Store, path string, dry boo
 
 // ResultHashes — итоги импорта хэшей.
 type ResultHashes struct {
-	Deals, Buybacks, NotFound int
+	Deals, Buybacks, NotFound, Closed int
 }
 
 // ImportHashes — массово проставляет хэши:
@@ -126,6 +126,13 @@ func ImportHashes(ctx context.Context, st *storage.Store, path string, dry bool)
 						if err := st.SetDealFirstTxHash(ctx, d.ID, hash); err != nil {
 							return res, err
 						}
+						closed, err := closeIfAwaitingAct(ctx, st, d)
+						if err != nil {
+							return res, err
+						}
+						if closed {
+							res.Closed++
+						}
 					}
 					res.Deals++
 					matched = true
@@ -139,6 +146,13 @@ func ImportHashes(ctx context.Context, st *storage.Store, path string, dry bool)
 					if !dry {
 						if err := st.SetDealFirstTxHash(ctx, d.ID, hash); err != nil {
 							return res, err
+						}
+						closed, err := closeIfAwaitingAct(ctx, st, d)
+						if err != nil {
+							return res, err
+						}
+						if closed {
+							res.Closed++
 						}
 					}
 					res.Deals++
@@ -166,6 +180,37 @@ func ImportHashes(ctx context.Context, st *storage.Store, path string, dry bool)
 		}
 	}
 	return res, nil
+}
+
+// closeIfAwaitingAct — если у сделки проставлены оплата и USDT, но нет акта,
+// закрывает её (дата акта = дата сделки). Возвращает true, если закрыли.
+func closeIfAwaitingAct(ctx context.Context, st *storage.Store, d *storage.Deal) (bool, error) {
+	if d.ActAt != "" || d.PaidAt == "" || d.USDTAt == "" || d.DealDateISO == "" {
+		return false, nil
+	}
+	if err := st.SetDealActDate(ctx, d.ID, d.DealDateISO); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// CloseAwaitingAct — закрывает все сделки «ждёт акта» (оплата и USDT есть,
+// акта нет). month пустой — все месяцы. dry — только посчитать.
+func CloseAwaitingAct(ctx context.Context, st *storage.Store, month string, dry bool) (int, error) {
+	deals, err := st.DealsAwaitingAct(ctx, month)
+	if err != nil {
+		return 0, err
+	}
+	if dry {
+		return len(deals), nil
+	}
+	n, err := st.CloseDealsAwaitingAct(ctx, month)
+	return int(n), err
+}
+
+// AwaitingActDeals — список сделок «ждёт акта» (для показа в боте/CLI).
+func AwaitingActDeals(ctx context.Context, st *storage.Store, month string) ([]*storage.Deal, error) {
+	return st.DealsAwaitingAct(ctx, month)
 }
 
 func readCSV(path string) ([][]string, error) {

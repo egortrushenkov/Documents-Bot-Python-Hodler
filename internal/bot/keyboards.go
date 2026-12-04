@@ -338,6 +338,7 @@ func dealsMenuKB() *models.InlineKeyboardMarkup {
 	return ikb(
 		row(btn("⏳ В работе", "deals:open"), btn("🕐 Последние", "deals:recent")),
 		row(btn("📅 Сделки за период", "deals:period")),
+		row(btn("✅ Закрыть «ждёт акта»", "deals:closeacts")),
 		row(btn("🏢 Сделки по клиенту", "deals:by_company")),
 		row(btn("📦 Архив подписанных (ZIP)", "arch:menu")),
 		row(btn("🏠 Главное меню", "menu:main")),

@@ -18,9 +18,11 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/hodler-bot ./cmd/h
 # ─── Рантайм ──────────────────────────────────────────────────────────────────
 FROM ${REGISTRY}/debian:bookworm-slim
 
-# LibreOffice для PDF-конвертации, сертификаты для HTTPS к Telegram
+# LibreOffice для PDF-конвертации (Writer — акты/договоры DOCX,
+# Calc — отчёт ФН в XLSX), сертификаты для HTTPS к Telegram
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libreoffice-writer \
+    libreoffice-calc \
     fonts-liberation \
     ca-certificates \
     tzdata \

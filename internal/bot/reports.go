@@ -44,8 +44,9 @@ func (a *App) reportCallback(c *Ctx, head, rest string) {
 		c.s.State = stReportRate
 		c.s.Data["report_month"] = rest
 		c.Edit("📅 Месяц: <b>"+escape(report.MonthLabel(rest))+"</b>\n\n"+
-			"<b>Курс RUB → KGS</b> для колонки «Объём в сомах»\n"+
-			"Введите курс (например: 1.2072):", reportRateKB(settings["kgs_rate"]))
+			"Курсы НБКР (₽→сом по дням) бот подтянет с сайта НБКР автоматически.\n"+
+			"<b>Запасной курс</b> — на случай, если сайт НБКР недоступен:\n"+
+			"Введите курс (например: 1.0657):", reportRateKB(settings["kgs_rate"]))
 	case "report_rate":
 		if c.s.State != stReportRate {
 			return

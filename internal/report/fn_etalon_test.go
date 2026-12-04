@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/xuri/excelize/v2"
 
@@ -174,6 +175,52 @@ func TestBuildFNReportEtalon(t *testing.T) {
 	if !strings.Contains(name2, "TRADEX") || !strings.Contains(name2, "9909725771") {
 		t.Fatalf("после правки поставщика Продажа C4 = %q — отчёт не обновился", name2)
 	}
+}
+
+func TestReportUsesNBKRRates(t *testing.T) {
+	ctx := context.Background()
+	st := testStore(t)
+	companies, _ := st.Companies(ctx)
+	settings, _ := st.Settings(ctx)
+	// курсы «из базы» приоритетнее встроенных 2026
+	rates := map[string]float64{}
+	usd := map[string]float64{"2026-11-30": 99.99}
+	for _, d := range monthDaysOf("2026-11") {
+		rates[d] = 1.1111
+	}
+	path := filepath.Join(t.TempDir(), "fn.xlsx")
+	if err := BuildFNReportEtalon(path, &FNOptions{
+		Month: "2026-11", Companies: companies, Settings: settings,
+		Rates: rates, USDRates: usd,
+	}); err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	f, err := excelize.OpenFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if v, _ := f.GetCellValue("RUB", "B2"); v != "1.1111" {
+		t.Fatalf("RUB B2 = %q, ожидалось 1.1111 (курс из базы)", v)
+	}
+	if v, _ := f.GetCellValue("RUB", "B31"); v != "1.1111" {
+		t.Fatalf("RUB B31 = %q, ожидалось 1.1111", v)
+	}
+	if v, _ := f.GetCellValue("RUB", "E2"); v != "99.99" {
+		t.Fatalf("RUB E2 (USD) = %q, ожидалось 99.99", v)
+	}
+}
+
+func monthDaysOf(month string) []string {
+	t, err := time.Parse("2006-01", month)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for d := t; d.Month() == t.Month(); d = d.AddDate(0, 0, 1) {
+		out = append(out, d.Format("2006-01-02"))
+	}
+	return out
 }
 
 func TestBuybackDedupeAndHash(t *testing.T) {

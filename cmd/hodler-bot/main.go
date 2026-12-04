@@ -25,6 +25,7 @@ import (
 	"hodler-doc-bot/internal/cleanup"
 	"hodler-doc-bot/internal/config"
 	"hodler-doc-bot/internal/importer"
+	"hodler-doc-bot/internal/nbkr"
 	"hodler-doc-bot/internal/pdf"
 	"hodler-doc-bot/internal/report"
 	"hodler-doc-bot/internal/storage"
@@ -101,9 +102,11 @@ func run() error {
 		return runImportHashes(ctx, cfg, st, os.Args[2:])
 	case "report-fn":
 		return runReportFN(ctx, cfg, st, os.Args[2:])
+	case "rates-fetch":
+		return runRatesFetch(ctx, cfg, st, os.Args[2:])
 	case "", "run":
 	default:
-		return fmt.Errorf("неизвестная команда %q (run | migrate [-status] | backup <файл> | export | import | purge-deals | import-buybacks | import-hashes | report-fn)", cmd)
+		return fmt.Errorf("неизвестная команда %q (run | migrate [-status] | backup <файл> | export | import | purge-deals | import-buybacks | import-hashes | report-fn | rates-fetch)", cmd)
 	}
 
 	if cfg.BotToken == "" {
@@ -347,15 +350,22 @@ func runReportFN(ctx context.Context, cfg *config.Config, st *storage.Store, arg
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		return err
 	}
+	// Курсы НБКР: из базы, недостающие — автоматически с сайта НБКР.
+	rates, err := nbkr.EnsureMonthRates(ctx, st, *month)
+	if err != nil {
+		fmt.Printf("⚠️ курсы НБКР не обновлены (%v) — отчёт по встроенным курсам\n", err)
+	}
 	path := filepath.Join(*out, "ФН_"+*month+".xlsx")
 	opts := &report.FNOptions{
 		Month: *month, Deals: reportable, Buybacks: buybacks, Companies: companies,
 		Settings: settings, FlatRate: util.ToFloat(settings["kgs_rate"]),
+		Rates: rates.Rub, USDRates: rates.Usd,
 	}
 	if err := report.BuildFNReportEtalon(path, opts); err != nil {
 		return err
 	}
-	fmt.Printf("XLSX: %s (сделок: %d, откупок: %d)\n", path, len(reportable), len(buybacks))
+	fmt.Printf("XLSX: %s (сделок: %d, откупок: %d, курсы НБКР: %s)\n",
+		path, len(reportable), len(buybacks), rates.Source)
 	if *doPDF {
 		conv := pdf.New(cfg.LibreOfficePath, 1)
 		pdfPath, err := conv.Convert(ctx, path)
@@ -364,5 +374,30 @@ func runReportFN(ctx context.Context, cfg *config.Config, st *storage.Store, arg
 		}
 		fmt.Printf("PDF:  %s\n", pdfPath)
 	}
+	return nil
+}
+
+// ─── Курсы НБКР ──────────────────────────────────────────────────────────────
+
+// runRatesFetch — догружает курсы НБКР за месяц в базу (недостающие дни).
+func runRatesFetch(ctx context.Context, cfg *config.Config, st *storage.Store, args []string) error {
+	fs := flag.NewFlagSet("rates-fetch", flag.ExitOnError)
+	_ = fs.Parse(args)
+	month := fs.Arg(0)
+	if month == "" {
+		return fmt.Errorf("укажите месяц: hodler-bot rates-fetch 2026-11")
+	}
+	if _, err := time.Parse("2006-01", month); err != nil {
+		return fmt.Errorf("месяц в формате YYYY-MM, например 2026-11")
+	}
+	if _, err := st.Migrate(ctx, cfg.BackupBeforeMigrate); err != nil {
+		return err
+	}
+	res, err := nbkr.EnsureMonthRates(ctx, st, month)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Курсы за %s: RUB — %d дн., USD — %d дн. (источник: %s)\n",
+		month, len(res.Rub), len(res.Usd), res.Source)
 	return nil
 }

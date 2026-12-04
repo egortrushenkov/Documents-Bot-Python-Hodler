@@ -39,6 +39,7 @@ var Migrations = []Migration{
 	{Version: 9, Name: "forum_topics", SQLFile: "migrations/0009_forum_topics.sql"},
 	{Version: 10, Name: "deal_stages", SQLFile: "migrations/0010_deal_stages.sql"},
 	{Version: 11, Name: "buybacks_supplier_details", SQLFile: "migrations/0011_buybacks_supplier_details.sql"},
+	{Version: 12, Name: "nbkr_rates", SQLFile: "migrations/0012_nbkr_rates.sql"},
 }
 
 // Колонка resident появилась в Python-версии позже — в старых базах её нет.

@@ -2,10 +2,12 @@ package bot
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"hodler-doc-bot/internal/nbkr"
 	"hodler-doc-bot/internal/report"
 	"hodler-doc-bot/internal/storage"
 	"hodler-doc-bot/internal/util"
@@ -109,6 +111,11 @@ func (a *App) generateReport(c *Ctx, rate float64) {
 	if flat == 0 {
 		flat = util.ToFloat(settings["kgs_rate"])
 	}
+	// Курсы НБКР: из базы, недостающие — автоматически с сайта НБКР.
+	rates, rerr := nbkr.EnsureMonthRates(c, a.st, month)
+	if rerr != nil {
+		slog.Warn("курсы НБКР не обновлены — отчёт по встроенным курсам", "err", rerr)
+	}
 	label := report.MonthLabel(month)
 	if len(reportable) == 0 && len(buybacks) == 0 {
 		c.SendPlain(fmt.Sprintf("За %s нет завершённых сделок и откупок — отчёт ФН пуст.", label),
@@ -134,6 +141,8 @@ func (a *App) generateReport(c *Ctx, rate float64) {
 		Companies: companies,
 		Settings:  settings,
 		FlatRate:  flat,
+		Rates:     rates.Rub,
+		USDRates:  rates.Usd,
 	}
 	if err := report.BuildFNReportEtalon(path, opts); err != nil {
 		c.fail(err)
@@ -148,8 +157,8 @@ func (a *App) generateReport(c *Ctx, rate float64) {
 		}
 	}
 	caption := fmt.Sprintf("📊 Отчёт ФН за %s (эталонный, 12 листов)\n"+
-		"Продажи клиентам: %d · Покупки у клиентов: %d · Откупки: %d",
-		label, nSell, nBuy, len(buybacks))
+		"Продажи клиентам: %d · Покупки у клиентов: %d · Откупки: %d\n"+
+		"Курсы НБКР: %s", label, nSell, nBuy, len(buybacks), rates.Source)
 	name := "ФН_" + strings.ReplaceAll(label, " ", "_") + ".xlsx"
 	if _, err := c.SendFile(path, filepath.Base(name), caption+"\n📄 XLSX", false); err != nil {
 		c.fail(err)

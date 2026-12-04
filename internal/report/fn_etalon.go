@@ -27,7 +27,11 @@ type FNOptions struct {
 	Buybacks  []*storage.BuybackReportRow
 	Companies []*storage.Company
 	Settings  map[string]string
-	FlatRate  float64 // запасной курс RUB→KGS (если даты нет в таблице НБКР)
+	FlatRate  float64 // запасной курс RUB→KGS (если даты нет в таблицах)
+
+	// Курсы НБКР по датам (приоритетнее встроенной таблицы 2026).
+	Rates    map[string]float64 // RUB за 1 сом
+	USDRates map[string]float64 // сомов за 1 USD
 }
 
 func (o *FNOptions) companyByID(id int64) *storage.Company {
@@ -59,8 +63,11 @@ func (o *FNOptions) lastDayISO() string {
 	return days[len(days)-1]
 }
 
-// rubRate — курс RUB/KGS на дату (таблица НБКР 2026, запасной — плоский курс).
+// rubRate — курс RUB/KGS на дату: база НБКР → встроенная таблица 2026 → плоский курс.
 func (o *FNOptions) rubRate(iso string) (float64, bool) {
+	if r, ok := o.Rates[iso]; ok && r > 0 {
+		return r, true
+	}
 	if r, ok := rates2026RUB[iso]; ok && r > 0 {
 		return r, true
 	}
@@ -71,6 +78,9 @@ func (o *FNOptions) rubRate(iso string) (float64, bool) {
 }
 
 func (o *FNOptions) usdRate(iso string) float64 {
+	if r, ok := o.USDRates[iso]; ok && r > 0 {
+		return r
+	}
 	if r, ok := rates2026USD[iso]; ok {
 		return r
 	}

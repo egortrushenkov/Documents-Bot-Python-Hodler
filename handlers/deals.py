@@ -8,6 +8,7 @@ import json
 import os
 import uuid
 import zipfile
+from datetime import datetime
 
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery, FSInputFile
@@ -15,12 +16,14 @@ from aiogram.fsm.context import FSMContext
 
 import database as db
 from config import OUTPUT_DIR
-from states import SignedForm
+from states import SignedForm, DealQueryForm, DealHashForm
 from keyboards import (
     deals_menu_kb, deals_list_kb, deal_card_kb, confirm_deal_delete_kb,
-    company_pick_kb, signed_done_kb, back_to_main_kb
+    company_pick_kb, signed_done_kb, back_to_main_kb, skip_kb
 )
 from services.cleanup import try_remove
+from services.doc_generator import generate_docx
+from services.pdf_converter import convert_to_pdf
 from utils import esc, safe_name_part
 
 router = Router()
@@ -30,6 +33,21 @@ ACT_LABELS = {
     "buy":     "📥 Покупка ВА у клиента",
     "invoice": "🧾 Счёт-заявка",
 }
+
+
+def _tx_hash_lines(d: dict) -> list:
+    """Строки с хэшами транзакций для карточки сделки."""
+    lines = []
+    txs = json.loads(d.get("transactions") or "[]")
+    top = d.get("tx_hash", "")
+    if len(txs) > 1:
+        for i, t in enumerate(txs, 1):
+            h = t.get("tx_hash", "") or "-"
+            lines.append(f"  {i}) <code>{esc(str(h))}</code>")
+    else:
+        h = top or (txs[0].get("tx_hash", "") if txs else "") or "-"
+        lines.append(f"<b>Хэш:</b> <code>{esc(str(h))}</code>")
+    return lines
 
 
 def deal_card_text(d: dict, signed_count: int) -> str:
@@ -46,6 +64,7 @@ def deal_card_text(d: dict, signed_count: int) -> str:
     ]
     if len(txs) > 1:
         lines.append(f"<b>Транзакций:</b> {len(txs)}")
+    lines.extend(_tx_hash_lines(d))
     lines.append("")
     lines.append(f"<b>Подписанных документов:</b> {signed_count}")
     return "\n".join(lines)
@@ -87,6 +106,208 @@ async def deals_recent(cb: CallbackQuery):
         parse_mode="HTML"
     )
     await cb.answer()
+
+
+# ─── Сделки за период ─────────────────────────────────────────────────────────
+
+def _valid_iso_date(val: str) -> bool:
+    try:
+        datetime.strptime(val.strip(), "%d.%m.%Y")
+        return True
+    except ValueError:
+        return False
+
+
+def _iso(val: str) -> str:
+    return datetime.strptime(val.strip(), "%d.%m.%Y").strftime("%Y-%m-%d")
+
+
+@router.callback_query(F.data == "deals:period")
+async def deals_period_start(cb: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await state.set_state(DealQueryForm.start_date)
+    await cb.message.edit_text(
+        "📅 <b>Сделки за период</b>\n\n"
+        "Введите <b>начальную дату</b> (ДД.ММ.ГГГГ):",
+        parse_mode="HTML"
+    )
+    await cb.answer()
+
+
+@router.message(DealQueryForm.start_date)
+async def deals_period_input_start(msg: Message, state: FSMContext):
+    val = msg.text.strip()
+    if not _valid_iso_date(val):
+        await msg.answer("❌ Формат: ДД.ММ.ГГГГ — например, 01.11.2026")
+        return
+    await state.update_data(q_start=val)
+    await state.set_state(DealQueryForm.end_date)
+    await msg.answer("Введите <b>конечную дату</b> (ДД.ММ.ГГГГ):", parse_mode="HTML")
+
+
+@router.message(DealQueryForm.end_date)
+async def deals_period_input_end(msg: Message, state: FSMContext):
+    val = msg.text.strip()
+    if not _valid_iso_date(val):
+        await msg.answer("❌ Формат: ДД.ММ.ГГГГ — например, 30.11.2026")
+        return
+    data = await state.get_data()
+    start, end = _iso(data["q_start"]), _iso(val)
+    if start > end:
+        await msg.answer("❌ Начальная дата позже конечной.")
+        return
+    await state.clear()
+    deals = await db.get_deals_by_period(start, end)
+    if not deals:
+        await msg.answer(
+            f"За период {data['q_start']} – {val} сделок нет.",
+            reply_markup=back_to_main_kb()
+        )
+        return
+    await msg.answer(
+        f"📅 <b>Сделки за {data['q_start']} – {val}</b> ({len(deals)}):",
+        reply_markup=deals_list_kb(deals),
+        parse_mode="HTML"
+    )
+
+
+# ─── Сделки без хэшей ─────────────────────────────────────────────────────────
+
+@router.callback_query(F.data == "deals:nohash")
+async def deals_no_hash(cb: CallbackQuery):
+    deals = await db.get_deals_without_hash(limit=100)
+    if not deals:
+        await cb.answer("Сделок без хэшей нет 🎉", show_alert=True)
+        return
+    await cb.message.edit_text(
+        f"🧾 <b>Сделки без хэша</b> ({len(deals)}):\n"
+        "Откройте сделку и нажмите «✏️ Добавить хэш»:",
+        reply_markup=deals_list_kb(deals),
+        parse_mode="HTML"
+    )
+    await cb.answer()
+
+
+# ─── Добавление хэша в существующую сделку ───────────────────────────────────
+
+@router.callback_query(F.data.startswith("deal_hash:"))
+async def deal_hash_ask(cb: CallbackQuery, state: FSMContext):
+    deal_id = int(cb.data.split(":")[1])
+    d = await db.get_deal(deal_id)
+    if not d:
+        await cb.answer("Сделка не найдена", show_alert=True)
+        return
+    await state.set_state(DealHashForm.waiting_hash)
+    await state.update_data(hash_deal_id=deal_id)
+    txs = json.loads(d.get("transactions") or "[]")
+    current = d.get("tx_hash") or (txs[0].get("tx_hash", "") if txs else "")
+    await cb.message.answer(
+        f"✏️ <b>Хэш сделки №{esc(d.get('deal_number'))}</b>\n"
+        f"Текущий: <code>{esc(str(current or '-'))}</code>\n\n"
+        "Введите новый tx hash (или <code>-</code>, чтобы очистить):",
+        reply_markup=skip_kb("hash:skip", "Отмена"),
+        parse_mode="HTML"
+    )
+    await cb.answer()
+
+
+@router.callback_query(DealHashForm.waiting_hash, F.data == "hash:skip")
+async def deal_hash_cancel(cb: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await cb.answer("Отменено", show_alert=True)
+
+
+@router.message(DealHashForm.waiting_hash)
+async def deal_hash_input(msg: Message, state: FSMContext):
+    data = await state.get_data()
+    deal_id = data.get("hash_deal_id")
+    await state.clear()
+    if not deal_id:
+        return
+    await db.set_deal_hash(deal_id, msg.text.strip())
+    await msg.answer("✅ Хэш сохранён.")
+    d = await db.get_deal(deal_id)
+    signed = await db.count_signed_docs(deal_id)
+    has_files = bool(d.get("docx_file_id") or d.get("pdf_file_id"))
+    await msg.answer(
+        deal_card_text(d, signed),
+        reply_markup=deal_card_kb(deal_id, has_files, signed),
+        parse_mode="HTML"
+    )
+
+
+# ─── Повторная генерация документов (DOCX + PDF) по сделке ────────────────────
+
+@router.callback_query(F.data.startswith("deal_gen:"))
+async def deal_generate_docs(cb: CallbackQuery):
+    deal_id = int(cb.data.split(":")[1])
+    d = await db.get_deal(deal_id)
+    if not d:
+        await cb.answer("Сделка не найдена", show_alert=True)
+        return
+    client = await db.get_company(d.get("company_id")) if d.get("company_id") else None
+    if not client:
+        await cb.answer("У сделки нет клиента в базе — документы сгенерировать нельзя",
+                        show_alert=True)
+        return
+    op = await db.get_all_settings()
+    custom = await db.get_company_custom(d["company_id"]) if d.get("company_id") else {}
+
+    await cb.answer("⏳ Генерирую документы...")
+    status = await cb.message.answer("⏳ Создаю DOCX...")
+    try:
+        deal_data = dict(d)
+        # в БД transactions хранится JSON-строкой — для генератора нужен список
+        try:
+            deal_data["transactions"] = json.loads(deal_data.get("transactions") or "[]")
+        except (TypeError, ValueError):
+            deal_data["transactions"] = []
+        # если хэш остался только в транзакции — поднимаем его в поле сделки
+        if not deal_data.get("tx_hash") and deal_data["transactions"]:
+            deal_data["tx_hash"] = deal_data["transactions"][0].get("tx_hash", "")
+        docx_path = await asyncio.to_thread(generate_docx, deal_data, op, client, custom)
+        await status.edit_text("⏳ Конвертирую в PDF...")
+        pdf_path = None
+        try:
+            pdf_path = await convert_to_pdf(docx_path)
+        except Exception as e:
+            pdf_err = str(e)
+        else:
+            pdf_err = ""
+
+        caption = (
+            f"✅ <b>Документы по сделке №{esc(d.get('deal_number'))}</b>\n"
+            f"{ACT_LABELS.get(d.get('act_type'), '')} · {esc(d.get('client_name',''))}"
+        )
+        md = await cb.message.answer_document(
+            FSInputFile(docx_path, filename=os.path.basename(docx_path)),
+            caption=caption + "\n📄 DOCX",
+            parse_mode="HTML"
+        )
+        docx_file_id = md.document.file_id if md.document else ""
+        pdf_file_id, pdf_name = "", ""
+        if pdf_path:
+            m = await cb.message.answer_document(
+                FSInputFile(pdf_path, filename=os.path.basename(pdf_path)),
+                caption=caption + "\n📑 PDF",
+                parse_mode="HTML"
+            )
+            pdf_file_id = m.document.file_id if m.document else ""
+            pdf_name = os.path.basename(pdf_path)
+        elif pdf_err:
+            await cb.message.answer(f"⚠️ PDF не создан:\n<code>{esc(pdf_err)}</code>",
+                                    parse_mode="HTML")
+
+        # обновляем file_id в журнале, чтобы документы можно было переслать потом
+        await db.update_deal_docs(deal_id, docx_file_id=docx_file_id,
+                                  pdf_file_id=pdf_file_id,
+                                  docx_name=os.path.basename(docx_path),
+                                  pdf_name=pdf_name)
+        try_remove(docx_path, pdf_path)
+        await status.delete()
+    except Exception as e:
+        await status.edit_text(f"❌ <b>Ошибка генерации</b>\n<code>{esc(str(e))}</code>",
+                               parse_mode="HTML")
 
 
 @router.callback_query(F.data == "deals:by_company")

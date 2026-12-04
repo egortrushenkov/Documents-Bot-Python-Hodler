@@ -72,3 +72,14 @@ class VarForm(StatesGroup):
 class SignedForm(StatesGroup):
     """Приём подписанных актов (файлы → file_id в БД)"""
     waiting_files = State()
+
+
+class DealQueryForm(StatesGroup):
+    """Поиск сделок за период"""
+    start_date = State()   # ДД.ММ.ГГГГ или 'месяц'
+    end_date   = State()
+
+
+class DealHashForm(StatesGroup):
+    """Добавление/правка хэша транзакции в существующей сделке"""
+    waiting_hash = State()

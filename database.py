@@ -75,6 +75,7 @@ async def init_db():
             fiat_currency   TEXT DEFAULT 'RUB',
             exchange_rate   TEXT DEFAULT '',
             kvvo            TEXT DEFAULT '',
+            tx_hash         TEXT DEFAULT '',
             client_wallet   TEXT DEFAULT '',
             operator_wallet TEXT DEFAULT '',
             commission_fiat TEXT DEFAULT '',
@@ -121,6 +122,7 @@ async def init_db():
 
         # Миграция существующей базы
         await _ensure_column(db, "companies", "resident", "resident TEXT DEFAULT 'Резидент'")
+        await _ensure_column(db, "deals", "tx_hash", "tx_hash TEXT DEFAULT ''")
 
         # Default operator data
         defaults = {
@@ -350,7 +352,7 @@ _DEAL_FIELDS = [
     "act_type", "deal_number", "deal_date", "deal_date_iso", "execution_date",
     "company_id", "client_name", "client_inn", "client_resident",
     "va_type", "network", "va_amount", "fiat_amount", "fiat_currency",
-    "exchange_rate", "kvvo", "client_wallet", "operator_wallet",
+    "exchange_rate", "kvvo", "tx_hash", "client_wallet", "operator_wallet",
     "commission_fiat", "commission_va", "transactions",
     "docx_file_id", "pdf_file_id", "docx_name", "pdf_name",
 ]
@@ -389,6 +391,88 @@ async def get_recent_deals(limit: int = 10, company_id: Optional[int] = None) ->
         async with db.execute(q, args) as cur:
             rows = await cur.fetchall()
     return [dict(r) for r in rows]
+
+
+async def get_deals_by_period(start_iso: str, end_iso: str,
+                              company_id: Optional[int] = None,
+                              limit: int = 200) -> List[Dict[str, Any]]:
+    """
+    Сделки за период по дате заявки (ISO 'YYYY-MM-DD', включительно).
+    Необязательно — фильтр по клиенту.
+    """
+    q = "SELECT * FROM deals WHERE deal_date_iso >= ? AND deal_date_iso <= ?"
+    args: list = [start_iso, end_iso]
+    if company_id:
+        q += " AND company_id=?"
+        args.append(company_id)
+    q += " ORDER BY deal_date_iso, id LIMIT ?"
+    args.append(limit)
+    async with _connect() as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(q, args) as cur:
+            rows = await cur.fetchall()
+    return [dict(r) for r in rows]
+
+
+async def get_deals_without_hash(limit: int = 200) -> List[Dict[str, Any]]:
+    """
+    Сделки, у которых ни в tx_hash, ни в transactions нет хэша
+    (или хэш = '-'). Для массового заполнения хэшей.
+    """
+    async with _connect() as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM deals ORDER BY deal_date_iso, id LIMIT ?", (limit,)
+        ) as cur:
+            rows = await cur.fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        txs = json.loads(d.get("transactions") or "[]")
+        hashes = [t.get("tx_hash", "") for t in txs]
+        hashes.append(d.get("tx_hash", ""))
+        if all(not h or h == "-" for h in hashes):
+            out.append(d)
+    return out
+
+
+async def set_deal_hash(deal_id: int, tx_hash: str) -> None:
+    """
+    Проставляет хэш сделке: в верхнее поле tx_hash и в первую транзакцию
+    (для одной транзакции это основной хэш акта). Хэш '-' очищает поле.
+    """
+    async with _connect() as db:
+        row = await (await db.execute(
+            "SELECT transactions FROM deals WHERE id=?", (deal_id,)
+        )).fetchone()
+        if row:
+            try:
+                txs = json.loads(row[0] or "[]")
+            except Exception:
+                txs = []
+            if txs:
+                txs[0]["tx_hash"] = tx_hash
+            await db.execute(
+                "UPDATE deals SET tx_hash=?, transactions=? WHERE id=?",
+                (tx_hash, json.dumps(txs, ensure_ascii=False), deal_id)
+            )
+        await db.commit()
+
+
+async def update_deal_docs(deal_id: int, docx_file_id: str = "",
+                           pdf_file_id: str = "", docx_name: str = "",
+                           pdf_name: str = "") -> None:
+    """Обновляет file_id документов сделки после повторной генерации."""
+    async with _connect() as db:
+        await db.execute(
+            """UPDATE deals SET docx_file_id=COALESCE(NULLIF(?,''),docx_file_id),
+                               pdf_file_id=COALESCE(NULLIF(?,''),pdf_file_id),
+                               docx_name=COALESCE(NULLIF(?,''),docx_name),
+                               pdf_name=COALESCE(NULLIF(?,''),pdf_name)
+               WHERE id=?""",
+            (docx_file_id, pdf_file_id, docx_name, pdf_name, deal_id)
+        )
+        await db.commit()
 
 
 async def get_deals_for_month(month: str) -> List[Dict[str, Any]]:

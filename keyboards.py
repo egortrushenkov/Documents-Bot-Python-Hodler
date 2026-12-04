@@ -280,7 +280,9 @@ def settings_kb() -> InlineKeyboardMarkup:
 def deals_menu_kb() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.row(InlineKeyboardButton(text="🕐 Последние сделки",        callback_data="deals:recent"))
+    builder.row(InlineKeyboardButton(text="📅 Сделки за период",        callback_data="deals:period"))
     builder.row(InlineKeyboardButton(text="🏢 Сделки по клиенту",       callback_data="deals:by_company"))
+    builder.row(InlineKeyboardButton(text="🧾 Без хэшей (заполнить)",   callback_data="deals:nohash"))
     builder.row(InlineKeyboardButton(text="📦 Архив подписанных (ZIP)", callback_data="arch:menu"))
     builder.row(InlineKeyboardButton(text="🏠 Главное меню",            callback_data="menu:main"))
     return builder.as_markup()
@@ -303,6 +305,8 @@ def deal_card_kb(deal_id: int, has_files: bool, signed_count: int = 0) -> Inline
     builder = InlineKeyboardBuilder()
     if has_files:
         builder.row(InlineKeyboardButton(text="📄 Прислать документы", callback_data=f"deal_docs:{deal_id}"))
+    builder.row(InlineKeyboardButton(text="🖨 Сгенерировать документы", callback_data=f"deal_gen:{deal_id}"))
+    builder.row(InlineKeyboardButton(text="✏️ Добавить хэш",           callback_data=f"deal_hash:{deal_id}"))
     builder.row(InlineKeyboardButton(
         text=f"📎 Прикрепить подписанный ({signed_count})" if signed_count else "📎 Прикрепить подписанный",
         callback_data=f"deal_attach:{deal_id}"

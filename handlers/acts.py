@@ -901,6 +901,7 @@ async def generate_act(cb: CallbackQuery, state: FSMContext):
             "fiat_currency":   "RUB",
             "exchange_rate":   data.get("exchange_rate", ""),
             "kvvo":            data.get("kvvo", ""),
+            "tx_hash":         data.get("tx_hash", "") if not data.get("transactions") or len(data.get("transactions", [])) <= 1 else "",
             "client_wallet":   data.get("client_wallet", ""),
             "operator_wallet": data.get("operator_wallet", ""),
             "commission_fiat": data.get("commission_fiat", ""),

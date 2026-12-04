@@ -421,6 +421,7 @@ func runCloseDeals(ctx context.Context, cfg *config.Config, st *storage.Store, a
 	month := fs.String("month", "", "месяц YYYY-MM (пусто — все месяцы)")
 	dry := fs.Bool("dry-run", false, "только показать, что будет закрыто")
 	yes := fs.Bool("yes", false, "подтвердить закрытие")
+	force := fs.Bool("force", false, "закрыть ВСЕ сделки без акта (даже без этапов оплаты/USDT)")
 	_ = fs.Parse(args)
 	if *month != "" {
 		if _, err := time.Parse("2006-01", *month); err != nil {
@@ -430,15 +431,25 @@ func runCloseDeals(ctx context.Context, cfg *config.Config, st *storage.Store, a
 	if _, err := st.Migrate(ctx, cfg.BackupBeforeMigrate); err != nil {
 		return err
 	}
-	deals, err := importer.AwaitingActDeals(ctx, st, *month)
+	var deals []*storage.Deal
+	var err error
+	if *force {
+		deals, err = st.AllWithoutAct(ctx, *month)
+	} else {
+		deals, err = importer.AwaitingActDeals(ctx, st, *month)
+	}
 	if err != nil {
 		return err
 	}
 	if len(deals) == 0 {
-		fmt.Println("Сделок «ждёт акта» нет — всё закрыто.")
+		fmt.Println("Сделок без акта нет — всё закрыто.")
 		return nil
 	}
-	fmt.Printf("Сделок «ждёт акта»: %d%s\n", len(deals), monthSuffix(*month))
+	mode := "«ждёт акта» (оплата и USDT отмечены)"
+	if *force {
+		mode = "все без акта"
+	}
+	fmt.Printf("Сделок %s: %d%s\n", mode, len(deals), monthSuffix(*month))
 	for _, d := range deals {
 		fmt.Printf("  №%s · %s · %s · %s\n", d.DealNumber, d.DealDate, d.ClientName, util.RUAmount(d.FiatAmount)+" ₽")
 	}
@@ -455,7 +466,14 @@ func runCloseDeals(ctx context.Context, cfg *config.Config, st *storage.Store, a
 		return fmt.Errorf("резервная копия: %w", err)
 	}
 	fmt.Println("Резервная копия:", backup)
-	n, err := importer.CloseAwaitingAct(ctx, st, *month, false)
+	var n int64
+	if *force {
+		n, err = st.CloseAllWithoutAct(ctx, *month)
+	} else {
+		var k int
+		k, err = importer.CloseAwaitingAct(ctx, st, *month, false)
+		n = int64(k)
+	}
 	if err != nil {
 		return err
 	}

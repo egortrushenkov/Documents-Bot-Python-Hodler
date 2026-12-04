@@ -48,6 +48,9 @@ const (
 	stVarKey        = "var:key"
 	stVarLabel      = "var:label"
 	stSignedWaiting = "signed:waiting_files"
+
+	stDealsPeriodFrom = "deals_period:from"
+	stDealsPeriodTo   = "deals_period:to"
 )
 
 const welcomeText = "🏦 <b>Hodler Doc Generator</b>\n\n" +

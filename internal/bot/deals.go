@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	tg "github.com/go-telegram/bot"
 
@@ -76,6 +77,47 @@ func (a *App) showDealsMenu(c *Ctx) {
 		"Документы хранятся в Telegram и доступны в любой момент.", dealsMenuKB())
 }
 
+// dealsPeriodFromInput — первая дата периода (ДД.ММ.ГГГГ).
+func (a *App) dealsPeriodFromInput(c *Ctx, text string) {
+	day, err := time.Parse("02.01.2006", strings.TrimSpace(text))
+	if err != nil {
+		c.SendPlain("❌ Формат: ДД.ММ.ГГГГ — например, 01.11.2026", nil)
+		return
+	}
+	c.s.Data["period_from_iso"] = day.Format("2006-01-02")
+	c.s.Data["period_from_ru"] = day.Format("02.01.2006")
+	c.s.State = stDealsPeriodTo
+	c.SendPlain("Введите конечную дату (ДД.ММ.ГГГГ):", nil)
+}
+
+// dealsPeriodToInput — вторая дата периода и список сделок.
+func (a *App) dealsPeriodToInput(c *Ctx, text string) {
+	to, err := time.Parse("02.01.2006", strings.TrimSpace(text))
+	if err != nil {
+		c.SendPlain("❌ Формат: ДД.ММ.ГГГГ — например, 30.11.2026", nil)
+		return
+	}
+	fromISO := c.s.Data["period_from_iso"]
+	fromRU := c.s.Data["period_from_ru"]
+	toISO := to.Format("2006-01-02")
+	if toISO < fromISO {
+		c.SendPlain("❌ Конечная дата раньше начальной.", nil)
+		return
+	}
+	toRU := to.Format("02.01.2006")
+	c.s.Clear()
+	deals, err := a.st.DealsByPeriod(c, fromISO, toISO, 100)
+	if err != nil {
+		c.fail(err)
+		return
+	}
+	if len(deals) == 0 {
+		c.SendPlain(fmt.Sprintf("За период %s – %s сделок нет.", fromRU, toRU), backToMainKB())
+		return
+	}
+	c.Send(fmt.Sprintf("📅 <b>Сделки за %s – %s</b> (%d):", fromRU, toRU, len(deals)), dealsListKB(deals))
+}
+
 func (a *App) dealsCallback(c *Ctx, head, rest string) {
 	id, _ := parseID(rest)
 	switch head {
@@ -106,6 +148,10 @@ func (a *App) dealsCallback(c *Ctx, head, rest string) {
 				return
 			}
 			c.Edit("🕐 <b>Последние сделки:</b>", dealsListKB(deals))
+		case "period":
+			c.s.Clear()
+			c.s.State = stDealsPeriodFrom
+			c.EditPlain("📅 Сделки за период\n\nВведите начальную дату (ДД.ММ.ГГГГ):", nil)
 		case "by_company":
 			cs, err := a.st.Companies(c)
 			if err != nil {

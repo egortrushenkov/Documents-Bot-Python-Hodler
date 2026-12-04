@@ -306,6 +306,16 @@ func (s *Store) DealsForDate(ctx context.Context, dateISO string) ([]*Deal, erro
 	return s.queryDeals(ctx, "WHERE d.deal_date_iso=? AND d.status='active' ORDER BY d.id", dateISO)
 }
 
+// DealsByPeriod — активные сделки за период по дате заявки
+// (fromISO/toISO = YYYY-MM-DD, включительно), новые сверху.
+func (s *Store) DealsByPeriod(ctx context.Context, fromISO, toISO string, limit int) ([]*Deal, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	return s.queryDeals(ctx, `WHERE d.deal_date_iso>=? AND d.deal_date_iso<=? AND d.status='active'
+		ORDER BY d.deal_date_iso DESC, d.id DESC LIMIT ?`, fromISO, toISO, limit)
+}
+
 // DealsOfBuyback — активные сделки, закрытые откупкой.
 func (s *Store) DealsOfBuyback(ctx context.Context, buybackID int64) ([]*Deal, error) {
 	return s.queryDeals(ctx, "WHERE d.buyback_id=? AND d.status='active' ORDER BY d.id", buybackID)

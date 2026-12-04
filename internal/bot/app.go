@@ -421,6 +421,10 @@ func (a *App) onMessage(c *Ctx) {
 		a.signedInput(c)
 	case state == stTplWaiting:
 		a.tplUploadFile(c)
+	case state == stDealsPeriodFrom:
+		a.dealsPeriodFromInput(c, text)
+	case state == stDealsPeriodTo:
+		a.dealsPeriodToInput(c, text)
 	case state == "":
 		// вне диалога — подскажем, где меню
 		if text != "" {

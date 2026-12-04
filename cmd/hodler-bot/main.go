@@ -422,6 +422,12 @@ func runRatesFetch(ctx context.Context, cfg *config.Config, st *storage.Store, a
 
 // ─── Закрытие сделок «ждёт акта» ────────────────────────────────────────────
 
+// backupName — уникальное имя резервной копии (VACUUM INTO не перезаписывает файл).
+func backupName(cfg *config.Config, prefix string) string {
+	return fmt.Sprintf("%s.%s-%s", cfg.DBPath, prefix,
+		time.Now().Format("20060102-150405.000000"))
+}
+
 // runCloseDeals — закрывает сделки, у которых оплата и USDT проставлены,
 // а акта нет: ставит дату акта = дате сделки (сделка уходит из «В работе»
 // и попадает в отчёт ФН). -month ограничивает месяцем, -dry-run — показать.
@@ -470,7 +476,7 @@ func runCloseDeals(ctx context.Context, cfg *config.Config, st *storage.Store, a
 		fmt.Println("Чтобы закрыть, повторите с флагом -yes (перед изменением будет резервная копия БД).")
 		return nil
 	}
-	backup := fmt.Sprintf("%s.before-close-%s", cfg.DBPath, time.Now().Format("20060102-150405"))
+	backup := backupName(cfg, "before-close")
 	if err := st.BackupTo(ctx, backup); err != nil {
 		return fmt.Errorf("резервная копия: %w", err)
 	}
@@ -572,7 +578,7 @@ func runUncloseDeals(ctx context.Context, cfg *config.Config, st *storage.Store,
 		fmt.Println("Чтобы откатить, повторите с флагом -yes (перед изменением будет резервная копия БД).")
 		return nil
 	}
-	backup := fmt.Sprintf("%s.before-unclose-%s", cfg.DBPath, time.Now().Format("20060102-150405"))
+	backup := backupName(cfg, "before-unclose")
 	if err := st.BackupTo(ctx, backup); err != nil {
 		return fmt.Errorf("резервная копия: %w", err)
 	}
@@ -627,7 +633,7 @@ func runDealsNoHash(ctx context.Context, cfg *config.Config, st *storage.Store, 
 				break
 			}
 		}
-		if has || len(txs) == 0 {
+		if has {
 			continue
 		}
 		n++
